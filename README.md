@@ -70,7 +70,9 @@ A second skill, `council`, sends your prompt word for word to the other frontier
 models and shows you every answer unfiltered before the host model adds its own.
 
 ```bash
-agent-swarm ask pricing --to astra,neon -- 'Should the free tier include the API?'
+agent-swarm ask pricing --new --to astra,neon --timeout 540 <<'PROMPT'
+Should the free tier include the API?
+PROMPT
 ```
 
 - The members are `fable` (Claude Fable 5.2, in Claude Code), `astra` (GPT Astra,
@@ -78,7 +80,8 @@ agent-swarm ask pricing --to astra,neon -- 'Should the free tier include the API
   The exact ids live in `src/engines/index.ts`.
 - Each member has its own chat per thread name, so a follow-up `ask` on the same
   thread continues all of them.
-- Members only answer. They can read the directory and search the web, and they
+- The prompt comes on stdin only, so it reaches every member byte for byte.
+- Members only answer. They can read files and search the web, and they
   run without your hooks and plugins (Claude also without `CLAUDE.md`). Codex
   still reads `~/.codex/AGENTS.md` and Antigravity still reads
   `~/.gemini/GEMINI.md`, which neither CLI can switch off.

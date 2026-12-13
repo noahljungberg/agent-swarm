@@ -5,7 +5,7 @@ import type { Engine } from './types.ts';
 
 export const ENGINES: Record<string, Engine> = { codex: codexTurn, claude: claudeTurn, gemini: geminiTurn };
 
-// The one place model policy lives. No effort -> the engine's own default
+// The two tables below are the one place model policy lives. No effort -> the engine's own default
 
 // what `run --engine` hires
 export const WORKER_MODELS: Record<string, { model: string; effort?: string }> = {

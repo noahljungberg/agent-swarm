@@ -19,6 +19,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     writeFileSync(join(home, 'codex-args.json'), JSON.stringify({ ...params, argv: process.argv.slice(2) }));
     send({ id, result: { thread: { id: thread } } });
   } else if (method === 'thread/resume') {
+    writeFileSync(join(home, 'codex-resume.json'), JSON.stringify(params));
     if (existsSync(file(params.threadId))) send({ id, result: { thread: { id: params.threadId } } });
     else send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
   } else if (method === 'turn/start') {

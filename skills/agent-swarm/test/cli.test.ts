@@ -230,8 +230,9 @@ test('ask gives every council member the prompt unchanged, read-only, and prints
   }
   assert.equal(asked.stdout.split(`turn 1: ${PROMPT}`).length - 1, 3);
 
+  const READ_ONLY = ['--safe-mode', '--disable-slash-commands', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', 'dontAsk'];
   const claude = JSON.parse(readFileSync(join(home, 'claude-args.json'), 'utf8')) as string[];
-  assert.deepEqual(['--safe-mode', 'claude-fable-5-2', 'xhigh', 'dontAsk'].filter((a) => !claude.includes(a)), []);
+  assert.deepEqual([...READ_ONLY, 'claude-fable-5-2', 'xhigh'].filter((a) => !claude.includes(a)), []);
   assert.ok(!claude.includes('--append-system-prompt') && !claude.includes('auto'));
   const codex = JSON.parse(readFileSync(join(home, 'codex-args.json'), 'utf8'));
   assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.2-astra', 'read-only', undefined, { web_search: 'live' }]);
@@ -241,11 +242,61 @@ test('ask gives every council member the prompt unchanged, read-only, and prints
   assert.deepEqual(['gemini-4-neon-xhigh', 'plan', '--disable-slash-commands', '--sandbox'].filter((a) => !gemini.includes(a)), []);
   assert.match(swarm(['log', 'q-neon']).stdout, /read_file note\.txt/);
 
-  // the same thread continues each member's own chat, --to picks who is asked
-  const again = swarm(['ask', 'q', '--to', 'astra,neon'], home, 'and then?');
-  assert.match(again.stdout, /continuing their chats, 1 turn so far/);
+  // the same thread continues each member's own chat, --to picks who is asked (once each)
+  const again = swarm(['ask', 'q', '--to', 'astra,neon,astra'], home, 'and then?');
+  assert.match(again.stdout, /q: asking astra, neon \(continuing their chats, 1 turn so far\)/);
   assert.match(again.stdout, /== q-astra: done, turn 2[^]*turn 2: and then\?[^]*== q-neon: done, turn 2[^]*turn 2: and then\?/);
-  assert.doesNotMatch(again.stdout, /q-fable/);
+  assert.doesNotMatch(again.stdout, /q-fable|turn 3/);
+  assert.match(swarm(['ask', 'q', '--to', 'fable'], home, 'and you?').stdout, /== q-fable: done, turn 2/);
+
+  // a resumed turn is still read-only
+  const resumedClaude = JSON.parse(readFileSync(join(home, 'claude-args.json'), 'utf8')) as string[];
+  assert.deepEqual([...READ_ONLY, '--resume'].filter((a) => !resumedClaude.includes(a)), []);
+  const resumedCodex = JSON.parse(readFileSync(join(home, 'codex-resume.json'), 'utf8'));
+  assert.deepEqual([resumedCodex.sandbox, resumedCodex.config], ['read-only', { web_search: 'live' }]);
+  const resumedGemini = JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')) as string[];
+  assert.deepEqual(['--conversation', 'plan', '--disable-slash-commands', '--sandbox'].filter((a) => !resumedGemini.includes(a)), []);
+});
+
+test('ask takes the prompt on stdin only, so a stray argument can never replace it', () => {
+  const { home, swarm } = sandbox();
+  // a space instead of a comma: "neon" must not become the prompt
+  const stray = swarm(['ask', 'q', '--to', 'astra', 'neon'], home, 'the real prompt');
+  assert.equal(stray.status, 2);
+  assert.match(stray.stderr, /prompt goes on stdin/);
+  // a forgotten thread name must not eat the first word
+  assert.equal(swarm(['ask', '--', 'hello', 'world'], home).status, 2);
+  assert.equal(swarm(['ask'], home, 'a prompt').status, 2);
+  assert.equal(swarm(['ask', 'q', '--to', ''], home, 'x').status, 2);
+  assert.equal(swarm(['ask', 'q', '--to', 'toString'], home, 'x').status, 2);
+  assert.equal(swarm(['run', 'w', '--engine', 'toString', '--', 'x'], home).status, 2);
+  assert.match(swarm(['list'], home).stdout, /no workers/);  // nothing was asked or hired
+});
+
+test('--new refuses a thread that already exists, before anyone is asked', () => {
+  const { home, swarm } = sandbox();
+  assert.equal(swarm(['ask', 'q', '--new', '--to', 'astra'], home, 'one').status, 0);
+  const clash = swarm(['ask', 'q', '--new', '--to', 'astra,neon'], home, 'two');
+  assert.equal(clash.status, 2);
+  assert.match(clash.stderr, /already exists/);
+  assert.doesNotMatch(swarm(['list'], home).stdout, /q-neon|turn 2/);
+});
+
+test('stdin that arrives late is still read', () => {
+  const { home } = sandbox();
+  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, PATH: `${STUBS}:${process.env['PATH']}` };
+  const out = execFileSync('sh', ['-c', `(sleep 0.4; printf 'late prompt') | "${process.execPath}" "${CLI}" ask q --to astra`], { env, cwd: home, encoding: 'utf8' });
+  assert.match(out, /turn 1: late prompt/);
+});
+
+test('wait with no names leaves council members to ask', () => {
+  const { home, swarm } = sandbox();
+  assert.equal(swarm(['ask', 'q', '--to', 'astra', '--timeout', '1'], home, 'FAIL-codex sleep 1500').status, 124);
+  swarm(['run', 'w', '--engine', 'claude', '--', 'work']);
+  const waited = swarm(['wait']);
+  assert.equal(waited.status, 0);  // the member's failure is not the worker's
+  assert.doesNotMatch(waited.stdout, /q-astra/);
+  assert.match(swarm(['wait', 'q-astra']).stdout, /== q-astra: failed, turn 1/);
 });
 
 test('one council member failing does not hide the others', () => {
@@ -279,13 +330,17 @@ test('gemini: a denied tool is answered in the same chat, the prompt itself stay
   const { home, swarm } = sandbox();
   const asked = swarm(['ask', 'q', '--to', 'neon'], home, 'deny-once count the commits');
   assert.equal(asked.status, 0);
+  assert.equal(JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')).includes('--conversation'), true);
   assert.match(asked.stdout, /== q-neon: done, turn 1[^]*turn 2: A tool you called needs a permission/);  // the fake's 2nd turn = same conversation
   assert.match(swarm(['log', 'q-neon']).stdout, /denied, asking it to answer without the tool/);
 
-  const stuck = swarm(['ask', 'stuck', '--to', 'neon'], home, 'deny-always');
+  const other = sandbox();
+  const stuck = other.swarm(['ask', 'stuck', '--to', 'neon'], other.home, 'deny-always');
   assert.equal(stuck.status, 1);
   assert.match(stuck.stdout, /== stuck-neon: failed, turn 1[^]*auto-denied/);
-  assert.equal(readFileSync(join(home, 'gemini-prompt.txt'), 'utf8').startsWith('A tool you called'), true);  // it was told, and then given up on
+  // told twice, then given up on: the user's prompt + 2 follow-ups in one conversation
+  const [chat] = readdirSync(other.home).filter((f) => /^gemini-[0-9a-f-]{36}$/.test(f));
+  assert.equal(readFileSync(join(other.home, chat!), 'utf8'), '3');
 });
 
 test('council members and workers do not mix', () => {

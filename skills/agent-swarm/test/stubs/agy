@@ -30,6 +30,7 @@ out({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', t
 setTimeout(() => {
   if (prompt.includes('deny-once') || existsSync(`${file}.deny`)) {
     console.error('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.');
+    console.error('jetski: update available 1.2.3');
     out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: '' } });
     return;
   }

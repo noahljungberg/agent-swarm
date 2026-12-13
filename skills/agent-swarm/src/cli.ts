@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isatty } from 'node:tty';
 import { parseArgs } from 'node:util';
 import { COUNCIL, WORKER_MODELS } from './engines/index.ts';
 import { git } from './git.ts';
@@ -12,7 +13,7 @@ import { work } from './worker.ts';
 const HELP = `agent-swarm: give tasks to persistent worker agents and collect their replies
 
   agent-swarm run NAME [options] -- TASK   give NAME a task. Hires NAME if new, else continues its conversation
-  agent-swarm ask THREAD [--to A,B] -- PROMPT   send one prompt, unchanged, to the council and print every answer
+  agent-swarm ask THREAD [--to A,B] [--new]     send the prompt on stdin, unchanged, to the council and print every answer
   agent-swarm wait [NAME...] [--timeout S] block until they finish, then print every new reply and the uncommitted files
   agent-swarm list                         every worker and what it is doing
   agent-swarm log NAME [LINES]             what NAME did, step by step
@@ -30,19 +31,24 @@ A long TASK can come on stdin instead:  agent-swarm run NAME <<'EOF' ... EOF
 A task sent to a busy worker queues behind its current turn.
 Workers never commit. Review the uncommitted files that wait lists, then commit them yourself.
 A name belongs to the project (git repo) it was hired in. Call agent-swarm from inside that project.
-wait with no names covers this project's workers. It exits 0 if every turn finished ok,
-1 if one failed, was stopped or died, 124 on timeout.
+wait with no names covers this project's workers (not council members, name those). It exits 0 if
+every turn finished ok, 1 if one failed, was stopped or died, 124 on timeout.
 
 The council: ${Object.entries(COUNCIL).map(([name, seat]) => `${name} = ${seat.model}${seat.effort ? ` ${seat.effort}` : ''}`).join(', ')}.
 ask gives each member the same prompt in its own chat and blocks like wait (same exit codes, same --timeout).
-The same THREAD continues those chats, a new THREAD starts fresh ones. --to picks members, default all.
-Members only answer: they can read this directory and search the web, never edit it.
-Pass the prompt on stdin to keep it byte for byte:  agent-swarm ask THREAD <<'EOF' ... EOF`;
+The prompt comes on stdin only, so it arrives byte for byte:  agent-swarm ask THREAD <<'EOF' ... EOF
+The same THREAD continues those chats, a new THREAD starts fresh ones. --new refuses a THREAD that exists.
+--to picks members, default all. A member is the worker THREAD-MEMBER for wait, log, stop and rm.
+Members only answer: they can read files and search the web, never edit.`;
 
 function fail(message: string): never {
   console.error(`agent-swarm: ${message}`);
   process.exit(2);
 }
+
+// not process.stdin.isTTY: touching process.stdin makes fd 0 non-blocking, and a pipe whose writer
+// is not done yet then throws EAGAIN
+const stdinText = () => (isatty(0) ? '' : readFileSync(0, 'utf8'));
 
 // --- finding a worker ---
 
@@ -118,7 +124,7 @@ function run(args: string[]): void {
     options: { engine: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, cwd: { type: 'string' }, worktree: { type: 'boolean' } },
   });
   const name = validName(positionals[0]);
-  const task = (positionals.slice(1).join(' ') || (process.stdin.isTTY ? '' : readFileSync(0, 'utf8'))).trim();
+  const task = (positionals.slice(1).join(' ') || stdinText()).trim();
   if (!task) fail('no task. Pass it after -- or on stdin');
   const here = realpathSync(values.cwd ?? process.cwd());
 
@@ -133,7 +139,8 @@ function run(args: string[]): void {
     if (values.cwd && !values.worktree && here !== worker.cwd) fail(`${name} already works in ${worker.cwd}, not ${here}`);
   } else {
     const engine = values.engine ?? 'codex';
-    const defaults = WORKER_MODELS[engine] ?? fail(`unknown engine ${engine}. Use ${Object.keys(WORKER_MODELS).join(' or ')}`);
+    if (!Object.hasOwn(WORKER_MODELS, engine)) fail(`unknown engine ${engine}. Use ${Object.keys(WORKER_MODELS).join(' or ')}`);
+    const defaults = WORKER_MODELS[engine]!;
     const cwd = values.worktree ? addWorktree(here, name) : here;
     worker = { name, engine, cwd, model: values.model ?? defaults.model, effort: values.effort ?? defaults.effort, branch: values.worktree ? `agent/${name}` : undefined, advisor: false, session: null };
     store.saveWorker(worker);
@@ -207,10 +214,11 @@ async function wait(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { timeout: { type: 'string' } } });
   const seconds = timeoutSeconds(values.timeout);
   const here = project(realpathSync(process.cwd()));
-  // no names -> every worker of this project that is busy or has a reply we have not printed
+  // no names -> every worker of this project that is busy or has a reply we have not printed.
+  // Not council members: their answers belong to the ask that is collecting them
   const workers = positionals.length ? positionals.map(existing) : store.listWorkers()
     .map((name) => store.loadWorker(name))
-    .filter((w) => w !== null && project(w.cwd) === here && (busy(w.name) || unseen(w.name).length > 0)) as store.Worker[];
+    .filter((w) => w !== null && !w.advisor && project(w.cwd) === here && (busy(w.name) || unseen(w.name).length > 0)) as store.Worker[];
   if (!workers.length) { console.log('nothing to wait for: no worker in this project is busy or has an unread reply'); return; }
   await collect(workers, seconds);
 }
@@ -220,30 +228,38 @@ async function wait(args: string[]): Promise<void> {
 // One prompt to every council member, each in its own chat. A member is a worker named THREAD-MEMBER,
 // so wait, list, log, stop and rm work on it too
 async function ask(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { to: { type: 'string' }, timeout: { type: 'string' } } });
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true,
+    options: { to: { type: 'string' }, new: { type: 'boolean' }, timeout: { type: 'string' } },
+  });
+  // the prompt is the user's own words, so it comes on stdin only: a stray argument can never stand in for it
+  if (positionals.length !== 1) fail("ask takes one THREAD name, and the prompt goes on stdin:  agent-swarm ask THREAD <<'EOF' ... EOF");
   const thread = validName(positionals[0]);
-  const prompt = (positionals.slice(1).join(' ') || (process.stdin.isTTY ? '' : readFileSync(0, 'utf8'))).trim();
-  if (!prompt) fail('no prompt. Pass it after -- or on stdin');
+  const prompt = stdinText().trim();
+  if (!prompt) fail('no prompt on stdin');
   const seconds = timeoutSeconds(values.timeout);
   const here = realpathSync(process.cwd());
-  const members = values.to ? values.to.split(',') : Object.keys(COUNCIL);
-  const seats = members.map((member) => ({
-    name: `${thread}-${member}`,
-    seat: COUNCIL[member] ?? fail(`unknown council member ${member}. Use ${Object.keys(COUNCIL).join(', ')}`),
-  }));
+  const members = [...new Set((values.to ?? Object.keys(COUNCIL).join(',')).split(',').filter(Boolean))];
+  if (!members.length) fail(`--to names no member. Use ${Object.keys(COUNCIL).join(', ')}`);
+  const seats = members.map((member) => {
+    if (!Object.hasOwn(COUNCIL, member)) fail(`unknown council member ${member}. Use ${Object.keys(COUNCIL).join(', ')}`);
+    const name = `${thread}-${member}`;
+    return { name, seat: COUNCIL[member]!, hired: lookup(name, here) };
+  });
   // check every seat before starting any, so a bad one does not leave half the council asked
-  for (const { name } of seats) {
-    const taken = lookup(name, here);
-    if (taken && !taken.advisor) fail(`${name} is already a worker. Pick another thread name`);
+  for (const { name, hired } of seats) {
+    if (hired && !hired.advisor) fail(`${name} is already a worker. Pick another thread name`);
+    if (hired && values.new) fail(`thread ${thread} already exists (${name}). Pick another name, or drop --new to continue it`);
   }
   const turns = Math.max(...seats.map(({ name }) => store.loadTurn(name)?.n ?? 0));
   console.log(`${thread}: asking ${members.join(', ')} (${turns ? `continuing their chats, ${turns} turn${turns > 1 ? 's' : ''} so far` : 'new chats'})\n`);
-  for (const { name, seat } of seats) {
-    if (!store.loadWorker(name)) store.saveWorker({ name, ...seat, cwd: here, advisor: true, session: null });
+  const workers = seats.map(({ name, seat, hired }) => {
+    const worker: store.Worker = hired ?? { name, ...seat, cwd: here, advisor: true, session: null };
+    if (!hired) store.saveWorker(worker);
     store.enqueue(name, prompt);
-    startRunner(name);
-  }
-  await collect(seats.map(({ name }) => store.loadWorker(name)!), seconds);
+    return worker;
+  });
+  await collect(workers, seconds);  // starts their runners
 }
 
 // --- the rest ---

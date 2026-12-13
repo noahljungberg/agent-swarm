@@ -37,10 +37,13 @@ too, in a clean session of its own.
 ## 1. Send the prompt
 
 ```bash
-agent-swarm ask <thread> --to astra,neon <<'COUNCIL_PROMPT'
+agent-swarm ask <thread> --new --to astra,neon --timeout 540 <<'COUNCIL_PROMPT'
 <the user's message, exactly as they wrote it>
 COUNCIL_PROMPT
 ```
+
+The prompt goes on stdin and nowhere else; `ask` refuses a prompt passed as
+arguments. Pick a delimiter that does not appear in the prompt.
 
 - **The prompt is the user's own words, byte for byte.** Do not rephrase it,
   fix it, shorten it, translate it, or add context, instructions or your own
@@ -48,22 +51,32 @@ COUNCIL_PROMPT
 - **`<thread>` names this conversation's council.** Pick a short specific name
   the first time (`pricing-page`, `auth-refactor`: lowercase letters, digits,
   dashes) and reuse it for every later prompt in this conversation. The same
-  thread continues each member's chat. If the first `ask` says "continuing their
-  chats" and you did not start that thread in this conversation, pick another
-  name and ask again.
+  thread continues each member's chat.
+- **`--new` goes on the first prompt of the conversation only.** It refuses a
+  thread name that is already in use, before anyone is asked, so you never write
+  into another conversation's chats. If it refuses, pick another name. Leave
+  `--new` off every later prompt.
 - **Each member has its own chat.** It sees the user's prompts and its own
   earlier answers, never yours and never the other members'.
-- **Members only answer.** They can read the directory you call from and search
-  the web. They cannot edit files, and asked to change something they describe
-  the change instead.
-- Call it from the project the question is about.
+- **Members only answer.** They can read files and search the web. They cannot
+  edit anything, and asked to change something they describe the change instead.
+- Call it from the project the question is about. A thread keeps the directory
+  it was started in.
 
-`ask` blocks until every member has answered, which at xhigh can take several
-minutes. Run it in the background if your harness can do that, so you are woken
-when it exits; otherwise give the call the longest timeout your harness allows.
-If it exits 124 or gets cut off, nothing is lost: run the `agent-swarm wait ...`
-command it printed (or `agent-swarm wait <thread>-astra <thread>-neon`) until
-the answers come.
+`ask` blocks until every member has answered or the timeout passes, and prints
+nothing before that. At xhigh an answer can take several minutes.
+
+- **Always pass `--timeout`,** below your harness's own limit for one command
+  (540 fits a 10 minute limit). Without it one hung member holds back every
+  other answer.
+- Run it in the background if your harness can do that, so you are woken when it
+  exits.
+- **Exit 124 means some members are still thinking.** The answers that are ready
+  are printed; show those. Then run the `agent-swarm wait ... ` command it
+  printed, with `--timeout` again, until the rest arrive. Nothing is lost, also
+  not if your call was cut off.
+- A member that never finishes: `agent-swarm stop <thread>-<member>`, and say so
+  in its section.
 
 `agent-swarm` has to run outside any sandbox your own harness applies: it starts
 the other models' CLIs, which need the network and their own login.
@@ -80,7 +93,9 @@ In this order:
    as `ask` printed it.** All of it: no summary, no trimming, no corrections, no
    comments inside. The user reads these as the member's own unfiltered words.
 2. **A member that failed gets its section too,** with the error line as
-   printed. Never drop one silently.
+   printed. Never drop one silently. A line in parentheses saying a member's
+   earlier conversation is gone comes from `agent-swarm`: keep it, it tells the
+   user that member answered without the earlier context.
 3. **Your own answer.**
 4. **Your read of the council:** where they agree, where they differ and who is
    right, and what was good input from each, by name.

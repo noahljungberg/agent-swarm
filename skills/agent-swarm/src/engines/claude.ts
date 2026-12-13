@@ -21,8 +21,9 @@ export function claudeTurn(req: TurnRequest): Promise<string> {
     '--model', req.model, ...(req.effort ? ['--effort', req.effort] : []),
     fresh ? '--session-id' : '--resume', session,
     ...(req.advisor
-      // safe-mode = no hooks, plugins, skills or CLAUDE.md, so the answer is the model's own
-      ? ['--safe-mode', '--tools', READ_TOOLS, '--allowedTools', READ_TOOLS, '--permission-mode', 'dontAsk']
+      // safe-mode = no hooks, plugins, skills or CLAUDE.md, so the answer is the model's own.
+      // no slash commands either: a prompt that starts with "/" is still just a prompt
+      ? ['--safe-mode', '--disable-slash-commands', '--tools', READ_TOOLS, '--allowedTools', READ_TOOLS, '--permission-mode', 'dontAsk']
       : ['--append-system-prompt', req.rules, '--permission-mode', 'auto']),  // plain -p declines file writes
   ];
   // the desktop app sets this for its own session. Inherited, the child waits for the app to log it in

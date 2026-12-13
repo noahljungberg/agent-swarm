@@ -19,17 +19,18 @@ function agy(req: TurnRequest, session: string | null, prompt: string): Promise<
     // --disable-slash-commands keeps the plan persona out, with it on a plain question comes back as a plan file
     '--mode', 'plan', '--disable-slash-commands', '--sandbox',
     ...(session ? ['--conversation', session] : []),
-    // ponytail: agy takes the prompt only as an argument, so a huge pasted prompt can hit the OS argv limit (~1MB on macOS)
+    // ponytail: agy takes the prompt only as an argument, so a huge pasted prompt hits the OS limit
+    // (~1MB on macOS, 128KB per argument on linux) and this member alone fails with E2BIG
     `--print=${prompt}`,
   ];
   return new Promise((resolve, reject) => {
     const child = spawn('agy', args, { cwd: req.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let result: Json | null = null;
     let id = session ?? '';
-    let tail = '';
+    const errors: string[] = [];  // stderr, the only place agy says why a turn produced nothing
     createInterface({ input: child.stdout }).on('line', (line) => {
       let event: Json;
-      try { event = JSON.parse(line) as Json; } catch { tail = line; return; }
+      try { event = JSON.parse(line) as Json; } catch { return; }
       if (event['event'] === 'init') { id = String(event['conversation_id']); req.onSession(id); }
       else if (event['event'] === 'result') result = event['result'] as Json;
       else if (event['event'] === 'step_update') {
@@ -39,14 +40,15 @@ function agy(req: TurnRequest, session: string | null, prompt: string): Promise<
         }
       }
     });
-    createInterface({ input: child.stderr }).on('line', (line) => { if (line.trim()) tail = line.trim(); });
+    createInterface({ input: child.stderr }).on('line', (line) => { if (line.trim()) errors.push(line.trim()); });
     child.on('error', (err) => reject(new Error(`can't run agy: ${err.message}`)));
     child.on('close', (code) => {
       const reply = String(result?.['response'] ?? '').trim();
       if (result?.['status'] === 'SUCCESS' && reply) { resolve({ session: id, reply }); return; }
-      // a denied tool ends the turn as SUCCESS with no text, the reason is only on stderr
-      if (result?.['status'] === 'SUCCESS' && /auto-denied/.test(tail)) { resolve({ session: id, reply: '', denied: tail }); return; }
-      const message = String(result?.['error'] || tail || `agy exited ${code}`);
+      // a denied tool ends the turn as SUCCESS with no text. Any stderr line can be the one, agy may print more after it
+      const denied = errors.find((line) => /auto-denied/.test(line));
+      if (result?.['status'] === 'SUCCESS' && denied) { resolve({ session: id, reply: '', denied }); return; }
+      const message = String(result?.['error'] || errors.at(-1) || `agy exited ${code}`);
       reject(session && /conversation .* not found/i.test(message) ? new SessionLostError(message) : new Error(message));
     });
   });
