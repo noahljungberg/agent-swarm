@@ -51,7 +51,7 @@ for (const engine of ['codex', 'claude']) {
     assert.match(swarm(['log', 'a']).stdout, /\$ echo hi/);
 
     const sent = readFileSync(join(home, `${engine}-args.json`), 'utf8');
-    assert.match(sent, engine === 'codex' ? /gpt-6\.2-astra/ : /claude-opus-5-5/);
+    assert.match(sent, engine === 'codex' ? /gpt-6\.3-astra/ : /claude-opus-5-5/);
     assert.match(sent, /You are a worker agent/);
   });
 
@@ -235,7 +235,7 @@ test('ask gives every council member the prompt unchanged, read-only, and prints
   assert.deepEqual([...READ_ONLY, 'claude-fable-5-2', 'xhigh'].filter((a) => !claude.includes(a)), []);
   assert.ok(!claude.includes('--append-system-prompt') && !claude.includes('auto'));
   const codex = JSON.parse(readFileSync(join(home, 'codex-args.json'), 'utf8'));
-  assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.2-astra', 'read-only', undefined, { web_search: 'live' }]);
+  assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.3-astra', 'read-only', undefined, { web_search: 'live' }]);
   assert.deepEqual(codex.argv, ['app-server', '--disable', 'hooks', '--disable', 'plugins']);
   assert.equal(readFileSync(join(home, 'codex-effort.txt'), 'utf8'), 'xhigh');
   const gemini = JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')) as string[];
