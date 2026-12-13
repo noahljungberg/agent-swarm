@@ -16,13 +16,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (method === 'thread/start') {
     const thread = randomUUID();
     writeFileSync(file(thread), '0');
-    writeFileSync(join(home, 'codex-args.json'), JSON.stringify(params));
+    writeFileSync(join(home, 'codex-args.json'), JSON.stringify({ ...params, argv: process.argv.slice(2) }));
     send({ id, result: { thread: { id: thread } } });
   } else if (method === 'thread/resume') {
     if (existsSync(file(params.threadId))) send({ id, result: { thread: { id: params.threadId } } });
     else send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
   } else if (method === 'turn/start') {
     const prompt = params.input[0].text.trim();
+    writeFileSync(join(home, 'codex-prompt.txt'), prompt);
+    writeFileSync(join(home, 'codex-effort.txt'), String(params.effort));
     const turn = Number(readFileSync(file(params.threadId), 'utf8')) + 1;
     writeFileSync(file(params.threadId), String(turn));
     send({ id, result: { turn: { id: 't' } } });
@@ -30,7 +32,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const touch = /touch (\S+)/.exec(prompt)?.[1];
     if (touch) writeFileSync(touch, 'hi');
     setTimeout(() => {
-      if (prompt.includes('FAIL')) { send({ method: 'turn/completed', params: { turn: { status: 'failed', error: { message: 'boom' } } } }); return; }
+      if (/FAIL(?!-)|FAIL-codex/.test(prompt)) { send({ method: 'turn/completed', params: { turn: { status: 'failed', error: { message: 'boom' } } } }); return; }
       send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: `turn ${turn}: ${prompt}` } } });
       send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
     }, Number(/sleep (\d+)/.exec(prompt)?.[1] ?? 0));

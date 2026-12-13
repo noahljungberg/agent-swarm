@@ -1,4 +1,4 @@
-// The whole tool through its real surface: the CLI, a detached runner, and fake claude/codex on PATH
+// The whole tool through its real surface: the CLI, a detached runner, and fake claude/codex/agy on PATH
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -14,11 +14,12 @@ const STUBS = fileURLToPath(new URL('./stubs', import.meta.url));
 const homes: string[] = [];
 after(() => { for (const home of homes) rmSync(home, { recursive: true, force: true }); });
 
-function sandbox(path = `${STUBS}:${process.env['PATH']}`) {
+function sandbox(extraEnv: Record<string, string> = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'swarm-')));
   homes.push(home);
-  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, PATH: path };
-  const swarm = (args: string[], cwd = home) => spawnSync(process.execPath, [CLI, ...args], { env, cwd, encoding: 'utf8' });
+  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, PATH: `${STUBS}:${process.env['PATH']}`, ...extraEnv };
+  // input = the task or prompt on stdin
+  const swarm = (args: string[], cwd = home, input = '') => spawnSync(process.execPath, [CLI, ...args], { env, cwd, encoding: 'utf8', input });
   return { home, swarm };
 }
 
@@ -50,7 +51,7 @@ for (const engine of ['codex', 'claude']) {
     assert.match(swarm(['log', 'a']).stdout, /\$ echo hi/);
 
     const sent = readFileSync(join(home, `${engine}-args.json`), 'utf8');
-    assert.match(sent, engine === 'codex' ? /gpt-6-astra/ : /claude-opus-5-5/);
+    assert.match(sent, engine === 'codex' ? /gpt-6\.2-astra/ : /claude-opus-5-5/);
     assert.match(sent, /You are a worker agent/);
   });
 
@@ -138,7 +139,7 @@ test('stop also kills a tool process that ignores TERM', () => {
 
 test('a live runner is not called dead when ps is unusable', () => {
   // /usr/bin has env and git but, on macOS, no ps
-  const { swarm } = sandbox(`${STUBS}:${dirname(process.execPath)}:/usr/bin`);
+  const { swarm } = sandbox({ PATH: `${STUBS}:${dirname(process.execPath)}:/usr/bin` });
   swarm(['run', 'a', '--engine', 'claude', '--', 'sleep 3000 x']);
   until('the turn is running', () => /echo hi/.test(swarm(['log', 'a']).stdout));
   assert.match(swarm(['list']).stdout, /a\s+busy/);
@@ -204,4 +205,108 @@ test('hiring flags an existing worker cannot honour are refused', () => {
   assert.match(worktree.stderr, /without a worktree/);
   assert.equal(swarm(['run', 'h', '--cwd', join(main, 'sub'), '--', 'y'], main).status, 2);
   assert.equal(swarm(['run', 'h', '--engine', 'codex', '--', 'y'], main).status, 2);
+});
+
+test('a claude turn started from inside the desktop app does not inherit its entrypoint', () => {
+  const { home, swarm } = sandbox({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
+  swarm(['run', 'a', '--engine', 'claude', '--', 'x']);
+  swarm(['wait', 'a']);
+  assert.equal(readFileSync(join(home, 'claude-entrypoint.txt'), 'utf8'), 'unset');
+});
+
+// --- the council ---
+
+const SEATS = [['fable', 'claude'], ['astra', 'codex'], ['neon', 'gemini']] as const;
+const PROMPT = `Why is "x" != 'y'?\n  $HOME \`ls\` --flag ünïcödé\n\n- the last line`;
+
+test('ask gives every council member the prompt unchanged, read-only, and prints each answer', () => {
+  const { home, swarm } = sandbox();
+  const asked = swarm(['ask', 'q'], home, PROMPT);
+  assert.equal(asked.status, 0);
+  assert.match(asked.stdout, /q: asking fable, astra, neon \(new chats\)/);
+  for (const [member, engine] of SEATS) {
+    assert.equal(readFileSync(join(home, `${engine}-prompt.txt`), 'utf8'), PROMPT, engine);
+    assert.ok(asked.stdout.includes(`== q-${member}: done, turn 1`), member);
+  }
+  assert.equal(asked.stdout.split(`turn 1: ${PROMPT}`).length - 1, 3);
+
+  const claude = JSON.parse(readFileSync(join(home, 'claude-args.json'), 'utf8')) as string[];
+  assert.deepEqual(['--safe-mode', 'claude-fable-5-2', 'xhigh', 'dontAsk'].filter((a) => !claude.includes(a)), []);
+  assert.ok(!claude.includes('--append-system-prompt') && !claude.includes('auto'));
+  const codex = JSON.parse(readFileSync(join(home, 'codex-args.json'), 'utf8'));
+  assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.2-astra', 'read-only', undefined, { web_search: 'live' }]);
+  assert.deepEqual(codex.argv, ['app-server', '--disable', 'hooks', '--disable', 'plugins']);
+  assert.equal(readFileSync(join(home, 'codex-effort.txt'), 'utf8'), 'xhigh');
+  const gemini = JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')) as string[];
+  assert.deepEqual(['gemini-4-neon-xhigh', 'plan', '--disable-slash-commands', '--sandbox'].filter((a) => !gemini.includes(a)), []);
+  assert.match(swarm(['log', 'q-neon']).stdout, /read_file note\.txt/);
+
+  // the same thread continues each member's own chat, --to picks who is asked
+  const again = swarm(['ask', 'q', '--to', 'astra,neon'], home, 'and then?');
+  assert.match(again.stdout, /continuing their chats, 1 turn so far/);
+  assert.match(again.stdout, /== q-astra: done, turn 2[^]*turn 2: and then\?[^]*== q-neon: done, turn 2[^]*turn 2: and then\?/);
+  assert.doesNotMatch(again.stdout, /q-fable/);
+});
+
+test('one council member failing does not hide the others', () => {
+  const { home, swarm } = sandbox();
+  for (const [member, engine] of SEATS) {
+    const asked = swarm(['ask', `f-${engine}`], home, `FAIL-${engine} please`);
+    assert.equal(asked.status, 1, engine);
+    assert.match(asked.stdout, new RegExp(`== f-${engine}-${member}: failed, turn 1[^]*boom`), engine);
+    assert.equal(asked.stdout.split(': done, turn 1').length - 1, 2, engine);
+  }
+});
+
+test('a timed out ask says how to collect, and wait then returns the answers', () => {
+  const { home, swarm } = sandbox();
+  const asked = swarm(['ask', 'slow', '--timeout', '1'], home, 'sleep 2500 think');
+  assert.equal(asked.status, 124);
+  assert.match(asked.stdout, /still working: slow-fable slow-astra slow-neon\. Nothing is lost, collect with: agent-swarm wait slow-fable slow-astra slow-neon/);
+  const waited = swarm(['wait', 'slow-fable', 'slow-astra', 'slow-neon']);
+  assert.equal(waited.status, 0);
+  assert.equal(waited.stdout.split('turn 1: sleep 2500 think').length - 1, 3);
+});
+
+test('gemini: a lost conversation starts fresh and says so', () => {
+  const { home, swarm } = sandbox();
+  swarm(['ask', 'q', '--to', 'neon'], home, 'one');
+  for (const f of readdirSync(home)) if (/^gemini-[0-9a-f-]{36}$/.test(f)) rmSync(join(home, f));
+  assert.match(swarm(['ask', 'q', '--to', 'neon'], home, 'two').stdout, /earlier conversation is gone[^]*turn 1: two/);
+});
+
+test('gemini: a denied tool is answered in the same chat, the prompt itself stays untouched', () => {
+  const { home, swarm } = sandbox();
+  const asked = swarm(['ask', 'q', '--to', 'neon'], home, 'deny-once count the commits');
+  assert.equal(asked.status, 0);
+  assert.match(asked.stdout, /== q-neon: done, turn 1[^]*turn 2: A tool you called needs a permission/);  // the fake's 2nd turn = same conversation
+  assert.match(swarm(['log', 'q-neon']).stdout, /denied, asking it to answer without the tool/);
+
+  const stuck = swarm(['ask', 'stuck', '--to', 'neon'], home, 'deny-always');
+  assert.equal(stuck.status, 1);
+  assert.match(stuck.stdout, /== stuck-neon: failed, turn 1[^]*auto-denied/);
+  assert.equal(readFileSync(join(home, 'gemini-prompt.txt'), 'utf8').startsWith('A tool you called'), true);  // it was told, and then given up on
+});
+
+test('council members and workers do not mix', () => {
+  const { home, swarm } = sandbox();
+  const main = repo(join(home, 'repo'));
+  execFileSync('touch', ['dirty.txt'], { cwd: main });
+  const asked = swarm(['ask', 'q', '--to', 'astra'], main, 'x');
+  assert.doesNotMatch(asked.stdout, /uncommitted/);  // an advisor cant edit, the dirty file is not its own
+
+  const run = swarm(['run', 'q-astra', '--', 'y'], main);
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /council member/);
+
+  swarm(['run', 't-astra', '--engine', 'claude', '--', 'x'], main);
+  swarm(['wait', 't-astra'], main);
+  const clash = swarm(['ask', 't'], main, 'y');
+  assert.equal(clash.status, 2);
+  assert.match(clash.stderr, /already a worker/);
+  assert.doesNotMatch(swarm(['list'], main).stdout, /t-fable/);  // nobody was asked
+
+  assert.equal(swarm(['ask', 'q', '--to', 'gpt'], main, 'y').status, 2);
+  assert.equal(swarm(['ask', 'q'], main).status, 2);  // no prompt
+  assert.equal(swarm(['run', 'g', '--engine', 'gemini', '--', 'y'], main).status, 2);  // gemini only advises
 });

@@ -57,7 +57,7 @@ agent-swarm rm coder        # stop it and forget it
 - **`run` options apply when hiring** and stick for the worker's life:
   `--engine codex|claude` (default codex), `--model ID`, `--effort LEVEL`,
   `--cwd DIR` (default: here), `--worktree`.
-- **Defaults are the model policy.** Codex workers run `gpt-6-astra` at `xhigh`,
+- **Defaults are the model policy.** Codex workers run `gpt-6.2-astra` at `xhigh`,
   Claude workers run `claude-opus-5-5`. Pass `--model` only to escalate.
 - **Long tasks go on stdin:** `agent-swarm run coder <<'EOF' ... EOF`.
 - **A task for a busy worker queues** behind its current turn. You get one reply
@@ -116,12 +116,15 @@ Rankings, higher = better. Cost reflects actual paid cost in practice, not list 
 
 | model (CLI id)     | engine | cost | intelligence | taste |
 |--------------------|--------|------|--------------|-------|
-| `gpt-6-astra`      | codex  | 9    | 8            | 5     |
+| `gpt-6.2-astra`    | codex  | 9    | 8            | 5     |
 | `claude-opus-5-5`  | claude | 4    | 7            | 8     |
-| `claude-fable-5-1` | claude | 2    | 9            | 9     |
+| `claude-fable-5-2` | claude | 2    | 9            | 9     |
 
 The two workhorses are the engine defaults. Fable is the escalation path:
-`--engine claude --model claude-fable-5-1`.
+`--engine claude --model claude-fable-5-2`.
+
+Gemini is not a worker engine: headless Antigravity cannot be given safe write
+access. It only answers, through the `council` skill.
 
 These are defaults, not limits. You have standing permission to override them: if a cheaper model's output does not meet the bar, redo it with a smarter model without asking.
 Judge output quality, not price tags. Escalating is cheaper than shipping mediocre work.
@@ -129,7 +132,7 @@ Cost is a tie-breaker only; when axes conflict for anything that ships: intellig
 Bulk/mechanical work (clear-spec implementation, data analysis, migrations): codex.
 Anything user-facing (UI, copy, API design) needs taste >= 7: claude, or Fable when Opus falls short.
 Reviews of plans/implementations: claude (Fable for hard ones); optionally add a codex worker as an extra independent perspective.
-Never use Haiku or Sonnet. Never use a previous generation (GPT-5.x, Opus 5, Fable 5): if the current model is unavailable, report the blocker instead of downgrading.
+Never use Haiku or Sonnet. Never use a previous generation (GPT-5.x, GPT-6.0, Opus 5, Fable 5.1): if the current model is unavailable, report the blocker instead of downgrading.
 
 A worker's model is fixed when it is hired. To change it, `rm` the worker and
 hire again.

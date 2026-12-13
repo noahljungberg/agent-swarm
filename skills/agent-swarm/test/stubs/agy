@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// Fake `agy --print` (the Antigravity CLI). Same sessions and directives as the fake claude, "FAIL-gemini" for this engine only.
+// "deny-once" denies a tool on that turn, "deny-always" on every turn of the conversation
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+const home = process.env.FAKE_ENGINE_HOME;
+const prompt = args.find((a) => a.startsWith('--print=')).slice('--print='.length);
+const out = (event) => console.log(JSON.stringify(event));
+
+const resume = arg('--conversation');
+const id = resume ?? randomUUID();
+const file = join(home, `gemini-${id}`);
+if (resume && !existsSync(file)) {
+  console.error(`error: conversation "${id}" not found`);
+  out({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `conversation "${id}" not found` } });
+  process.exit(0);  // the real one exits 0 here too
+}
+const turn = (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0) + 1;
+writeFileSync(file, String(turn));
+writeFileSync(join(home, 'gemini-args.json'), JSON.stringify(args));
+writeFileSync(join(home, 'gemini-prompt.txt'), prompt);
+
+if (prompt.includes('deny-always')) writeFileSync(`${file}.deny`, '');
+out({ event: 'init', conversation_id: id, init: { model: arg('--model') } });
+out({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'read_file', tool_info: { parameters: { Path: 'note.txt' } } } });
+setTimeout(() => {
+  if (prompt.includes('deny-once') || existsSync(`${file}.deny`)) {
+    console.error('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.');
+    out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: '' } });
+    return;
+  }
+  if (/FAIL(?!-)|FAIL-gemini/.test(prompt)) {
+    console.error('jetski: no output produced, boom');
+    out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: '' } });
+    return;
+  }
+  out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: `turn ${turn}: ${prompt}\n` } });
+}, Number(/sleep (\d+)/.exec(prompt)?.[1] ?? 0));

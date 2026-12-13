@@ -55,7 +55,7 @@ agent-swarm rm coder
 - `run` hires the worker if the name is new, otherwise continues its conversation.
   A name belongs to the git repo it was hired in.
   A task for a busy worker queues behind its current turn.
-- Codex workers default to `gpt-6-astra` at `xhigh`, Claude workers to
+- Codex workers default to `gpt-6.2-astra` at `xhigh`, Claude workers to
   `claude-opus-5-5`. The defaults live in `src/engines/index.ts`.
 - `--worktree` gives a worker its own git worktree and branch `agent/<name>`.
 - Workers never commit. Codex's sandbox cannot write `.git`, so the orchestrator
@@ -64,10 +64,31 @@ agent-swarm rm coder
 The full orchestration workflow and safety rules are in
 `skills/agent-swarm/SKILL.md`.
 
+## Council
+
+A second skill, `council`, sends your prompt word for word to the other frontier
+models and shows you every answer unfiltered before the host model adds its own.
+
+```bash
+agent-swarm ask pricing --to astra,neon -- 'Should the free tier include the API?'
+```
+
+- The members are `fable` (Claude Fable 5.2, in Claude Code), `astra` (GPT Astra,
+  in Codex) and `neon` (Gemini 4 Neon, in Antigravity's `agy`), all on xhigh.
+  The exact ids live in `src/engines/index.ts`.
+- Each member has its own chat per thread name, so a follow-up `ask` on the same
+  thread continues all of them.
+- Members only answer. They can read the directory and search the web, and they
+  run without your hooks and plugins (Claude also without `CLAUDE.md`). Codex
+  still reads `~/.codex/AGENTS.md` and Antigravity still reads
+  `~/.gemini/GEMINI.md`, which neither CLI can switch off.
+
+How the host model uses it is in `skills/council/SKILL.md`.
+
 ## Requirements
 
 Node 22.18+ (runs TypeScript directly, no build step and no runtime
-dependencies), plus `codex` and/or `claude`.
+dependencies), plus `codex` and/or `claude`. The council also needs `agy` (Antigravity) for Neon.
 
 ## Layout
 
@@ -75,9 +96,11 @@ dependencies), plus `codex` and/or `claude`.
 .claude-plugin/   marketplace.json + plugin.json (Claude Code)
 .codex-plugin/    plugin.json (Codex)
 hooks/            SessionStart hook that puts the CLI on PATH
+skills/council/
+  SKILL.md            how a host model runs the council
 skills/agent-swarm/
   SKILL.md            orchestration workflow
-  src/cli.ts          the commands: run, wait, list, log, stop, rm
+  src/cli.ts          the commands: run, ask, wait, list, log, stop, rm
   src/worker.ts       the detached runner: drains one worker's queue, a turn at a time
   src/store.ts        a worker on disk: config, queue, turns, log, runner lock
   src/git.ts          git helper
@@ -85,8 +108,9 @@ skills/agent-swarm/
     types.ts          the engine contract
     claude.ts         claude -p, stream-json
     codex.ts          codex app-server, JSON-RPC
-    index.ts          engine registry + default models
-  test/cli.test.ts    the tool end to end, against fake claude/codex in test/stubs/
+    gemini.ts         agy --print, stream-json (council only)
+    index.ts          engine registry, worker models, council members
+  test/cli.test.ts    the tool end to end, against fake claude/codex/agy in test/stubs/
   agents/openai.yaml  Codex agent interface
 ```
 

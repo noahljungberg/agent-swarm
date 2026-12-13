@@ -1,7 +1,7 @@
 {
   "name": "agent-swarm",
-  "version": "0.3.0",
-  "description": "Orchestration skill: make the current session a controller that hands tasks to persistent Codex/Claude worker agents, waits for their replies, and reviews and commits their work.",
+  "version": "0.4.0",
+  "description": "Orchestration skills: hand tasks to persistent Codex/Claude worker agents and review their work (agent-swarm), or send one prompt unchanged to Claude Fable, GPT Astra and Gemini Neon and read every answer (council).",
   "author": {
     "name": "Noah Ljungberg",
     "url": "https://github.com/noahljungberg"
@@ -9,5 +9,5 @@
   "homepage": "https://github.com/noahljungberg/agent-swarm",
   "repository": "https://github.com/noahljungberg/agent-swarm",
   "license": "MIT",
-  "keywords": ["orchestration", "agents", "codex", "claude"]
+  "keywords": ["orchestration", "agents", "council", "codex", "claude", "gemini"]
 }

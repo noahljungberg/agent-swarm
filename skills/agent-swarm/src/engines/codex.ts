@@ -80,7 +80,9 @@ async function runTurn(rpc: Rpc, threadId: string, req: TurnRequest): Promise<st
 
 // One `codex app-server` per turn: thread/resume picks the conversation up, and a fresh process can't carry stale state
 export async function codexTurn(req: TurnRequest): Promise<string> {
-  const child = spawn('codex', ['app-server'], { cwd: req.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  // an advisor runs without the user's hooks and plugins, they inject personas into the answer
+  const clean = req.advisor ? ['--disable', 'hooks', '--disable', 'plugins'] : [];
+  const child = spawn('codex', ['app-server', ...clean], { cwd: req.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', (err) => reject(new Error(`can't run codex: ${err.message}`)));
@@ -89,8 +91,10 @@ export async function codexTurn(req: TurnRequest): Promise<string> {
   try {
     await rpc.request('initialize', { clientInfo: { name: 'agent-swarm', version: '1' } });
     rpc.send({ method: 'initialized' });
-    // never-ask + workspace-write: unattended, can edit the cwd, cant write .git (codex protects it on purpose)
-    const options = { cwd: req.cwd, model: req.model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
+    const options = req.advisor
+      ? { cwd: req.cwd, model: req.model, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'live' } }
+      // never-ask + workspace-write: unattended, can edit the cwd, cant write .git (codex protects it on purpose)
+      : { cwd: req.cwd, model: req.model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
     let started: Json;
     if (req.session) {
       started = await rpc.request('thread/resume', { ...options, threadId: req.session, excludeTurns: true }).catch((err: Error) => {

@@ -24,8 +24,8 @@ async function runTurn(name: string, task: string): Promise<void> {
   store.saveTurn(name, turn);
   const oneLine = (text: string) => text.replace(/\s+/g, ' ').slice(0, 300);
   store.log(name, `turn ${turn.n} started: ${oneLine(task)}`);
-  const attempt = (session: string | null) => ENGINES[worker.engine]!.turn({
-    session, prompt: task, rules: rules(worker.cwd), cwd: worker.cwd, model: worker.model, effort: worker.effort,
+  const attempt = (session: string | null) => ENGINES[worker.engine]!({
+    session, prompt: task, advisor: worker.advisor, rules: rules(worker.cwd), cwd: worker.cwd, model: worker.model, effort: worker.effort,
     onSession: (id) => store.saveWorker({ ...worker, session: id }),
     onLog: (line) => store.log(name, oneLine(line)),
   });

@@ -3,7 +3,8 @@
 export interface TurnRequest {
   session: string | null;       // the engine's own conversation id, null -> start a fresh one
   prompt: string;
-  rules: string;                // standing worker rules, goes in the engine's system-level slot
+  advisor: boolean;             // answers only: read-only tools + web search, none of the user's hooks or plugins
+  rules: string;                // standing worker rules, goes in the engine's system-level slot. Not sent for an advisor
   cwd: string;
   model: string;
   effort?: string | undefined;  // unset -> the engine's own default
