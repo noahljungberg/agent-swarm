@@ -10,6 +10,8 @@ function toolLine(name: string, input: Json): string {
   return `${name} ${input['file_path'] ?? input['path'] ?? input['pattern'] ?? input['description'] ?? ''}`.trim();
 }
 
+const READ_TOOLS = 'Read,Grep,Glob,WebSearch,WebFetch';
+
 // One `claude -p` per turn. The conversation lives in claude's own store, --resume picks it up
 export function claudeTurn(req: TurnRequest): Promise<string> {
   const fresh = req.session === null;
@@ -18,11 +20,17 @@ export function claudeTurn(req: TurnRequest): Promise<string> {
     '-p', '--output-format', 'stream-json', '--verbose',
     '--model', req.model, ...(req.effort ? ['--effort', req.effort] : []),
     fresh ? '--session-id' : '--resume', session,
-    '--append-system-prompt', req.rules,
-    '--permission-mode', 'auto',  // plain -p declines file writes
+    ...(req.advisor
+      // safe-mode = no hooks, plugins, skills or CLAUDE.md, so the answer is the model's own.
+      // no slash commands either: a prompt that starts with "/" is still just a prompt
+      ? ['--safe-mode', '--disable-slash-commands', '--tools', READ_TOOLS, '--allowedTools', READ_TOOLS, '--permission-mode', 'dontAsk']
+      : ['--append-system-prompt', req.rules, '--permission-mode', 'auto']),  // plain -p declines file writes
   ];
+  // the desktop app sets this for its own session. Inherited, the child waits for the app to log it in
+  // and answers "Not logged in"
+  const { CLAUDE_CODE_ENTRYPOINT: _, ...env } = process.env;
   return new Promise((resolve, reject) => {
-    const child = spawn('claude', args, { cwd: req.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('claude', args, { cwd: req.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdin.on('error', () => {});  // it may exit before reading it all, its output says why
     child.stdin.end(req.prompt);        // stdin, not argv: a prompt can outgrow the argv limit
     let result: Json | null = null;

@@ -21,6 +21,7 @@ export interface Worker {
   model: string;
   effort?: string | undefined;
   branch?: string | undefined;  // set when we made it a worktree
+  advisor: boolean;             // a council member: answers the user's own prompt, never edits
   session: string | null;       // null until its first turn starts
 }
 
