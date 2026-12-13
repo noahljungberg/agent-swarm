@@ -25,14 +25,15 @@ async function runTurn(name: string, task: string): Promise<void> {
   const oneLine = (text: string) => text.replace(/\s+/g, ' ').slice(0, 300);
   store.log(name, `turn ${turn.n} started: ${oneLine(task)}`);
   const attempt = (session: string | null) => ENGINES[worker.engine]!({
-    session, prompt: task, advisor: worker.advisor, rules: rules(worker.cwd), cwd: worker.cwd, model: worker.model, effort: worker.effort,
+    session, prompt: task, advisor: worker.advisor, attached: worker.attached, rules: rules(worker.cwd), cwd: worker.cwd, model: worker.model, effort: worker.effort,
     onSession: (id) => store.saveWorker({ ...worker, session: id }),
     onLog: (line) => store.log(name, oneLine(line)),
   });
   try {
     let lost = '';
     const reply = await attempt(worker.session).catch((err) => {
-      if (!(err instanceof SessionLostError)) throw err;
+      // a seat put in the user's own chat must not quietly carry on in an empty one
+      if (!(err instanceof SessionLostError) || worker.attached) throw err;
       lost = '(this worker\'s earlier conversation is gone, it started fresh without that context)\n';
       return attempt(null);
     });

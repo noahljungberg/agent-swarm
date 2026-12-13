@@ -1,5 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { type Chat, MOST, hasWords, oneLine } from './chats.ts';
 import { SessionLostError, type TurnRequest } from './types.ts';
 
 type Json = Record<string, any>;
@@ -55,8 +57,8 @@ class Rpc {
   }
 }
 
-// Runs one turn on a started thread, resolves with the agent's last message
-async function runTurn(rpc: Rpc, threadId: string, req: TurnRequest): Promise<string> {
+// Runs one turn on a started thread, resolves with the agent's last message. cwd moves the thread there first
+async function runTurn(rpc: Rpc, threadId: string, req: TurnRequest, cwd?: string): Promise<string> {
   let reply = '';
   const done = new Promise<string>((resolve, reject) => {
     rpc.onNotify = (method, params) => {
@@ -74,38 +76,72 @@ async function runTurn(rpc: Rpc, threadId: string, req: TurnRequest): Promise<st
     };
   });
   done.catch(() => {});  // if turn/start itself fails that error is the one thrown, this one must not go unhandled
-  await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: req.prompt }], ...(req.effort ? { effort: req.effort } : {}) });
+  await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: req.prompt }], ...(req.effort ? { effort: req.effort } : {}), ...(cwd ? { cwd } : {}) });
   return await done;
 }
 
-// One `codex app-server` per turn: thread/resume picks the conversation up, and a fresh process can't carry stale state
-export async function codexTurn(req: TurnRequest): Promise<string> {
-  // an advisor runs without the user's hooks and plugins, they inject personas into the answer
-  const clean = req.advisor ? ['--disable', 'hooks', '--disable', 'plugins'] : [];
-  const child = spawn('codex', ['app-server', ...clean], { cwd: req.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+// Starts an app-server and says hello. The caller kills the child when done
+async function connect(flags: string[], cwd: string): Promise<{ rpc: Rpc; child: ChildProcess }> {
+  const child = spawn('codex', ['app-server', ...flags], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', (err) => reject(new Error(`can't run codex: ${err.message}`)));
   });
   const rpc = new Rpc(child);
+  await rpc.request('initialize', { clientInfo: { name: 'agent-swarm', version: '1' } }).catch((err) => { child.kill(); throw err; });
+  rpc.send({ method: 'initialized' });
+  return { rpc, child };
+}
+
+// The user's own codex threads (the ChatGPT app keeps its threads here too), last used first, whose
+// title or first message contains every word. No words matches all
+export async function codexChats(words: string[]): Promise<Chat[]> {
+  const { rpc, child } = await connect([], process.cwd());
   try {
-    await rpc.request('initialize', { clientInfo: { name: 'agent-swarm', version: '1' } });
-    rpc.send({ method: 'initialized' });
-    const options = req.advisor
-      ? { cwd: req.cwd, model: req.model, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'live' } }
+    const found: Chat[] = [];
+    let cursor: string | null = null;
+    // ponytail: looks through the 1000 most recently used threads and stops at MOST hits.
+    // codex has its own searchTerm but it is case-sensitive, so we page and match here
+    for (let page = 0; page < 10 && found.length < MOST; page++) {
+      const result: Json = await rpc.request('thread/list', { limit: 100, sortKey: 'updated_at', cursor });
+      for (const thread of result['data'] as Json[]) {
+        if (!hasWords(`${thread['name'] ?? ''}\n${thread['preview'] ?? ''}`, words)) continue;
+        found.push({ id: String(thread['id']), title: oneLine(String(thread['name'] || thread['preview'] || '')), updatedAt: Number(thread['updatedAt']), cwd: String(thread['cwd']) });
+      }
+      cursor = result['nextCursor'] as string | null;
+      if (!cursor) break;
+    }
+    return found.slice(0, MOST);
+  } finally {
+    child.kill();
+  }
+}
+
+// One `codex app-server` per turn: thread/resume picks the conversation up, and a fresh process can't carry stale state
+export async function codexTurn(req: TurnRequest): Promise<string> {
+  // an advisor runs without the user's hooks and plugins, they inject personas into the answer
+  const { rpc, child } = await connect(req.advisor ? ['--disable', 'hooks', '--disable', 'plugins'] : [], req.cwd);
+  try {
+    const policy = req.advisor
+      ? { model: req.model, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'live' } }
       // never-ask + workspace-write: unattended, can edit the cwd, cant write .git (codex protects it on purpose)
-      : { cwd: req.cwd, model: req.model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
+      : { model: req.model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
     let started: Json;
     if (req.session) {
-      started = await rpc.request('thread/resume', { ...options, threadId: req.session, excludeTurns: true }).catch((err: Error) => {
+      // a chat the user already had stays in its own folder, one we started stays in ours
+      const where = req.attached ? {} : { cwd: req.cwd };
+      started = await rpc.request('thread/resume', { ...where, ...policy, threadId: req.session, excludeTurns: true }).catch((err: Error) => {
         throw /no rollout found/i.test(err.message) ? new SessionLostError(err.message) : err;
       });
     } else {
-      started = await rpc.request('thread/start', options);
+      started = await rpc.request('thread/start', { cwd: req.cwd, ...policy });
     }
     const threadId = String(started['thread']?.id);
     req.onSession(threadId);
-    return await runTurn(rpc, threadId, req);
+    // its own folder is gone (the chat came from another machine) -> commands there fail, so work from ours
+    const home = started['thread']?.cwd;
+    const stranded = req.attached && typeof home === 'string' && !existsSync(home);
+    return await runTurn(rpc, threadId, req, stranded ? req.cwd : undefined);
   } finally {
     child.kill();
   }

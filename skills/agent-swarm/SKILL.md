@@ -57,7 +57,7 @@ agent-swarm rm coder        # stop it and forget it
 - **`run` options apply when hiring** and stick for the worker's life:
   `--engine codex|claude` (default codex), `--model ID`, `--effort LEVEL`,
   `--cwd DIR` (default: here), `--worktree`.
-- **Defaults are the model policy.** Codex workers run `gpt-6.2-astra` at `xhigh`,
+- **Defaults are the model policy.** Codex workers run `gpt-6.3-astra` at `xhigh`,
   Claude workers run `claude-opus-5-5`. Pass `--model` only to escalate.
 - **Long tasks go on stdin:** `agent-swarm run coder <<'EOF' ... EOF`.
 - **A task for a busy worker queues** behind its current turn. You get one reply
@@ -116,7 +116,7 @@ Rankings, higher = better. Cost reflects actual paid cost in practice, not list 
 
 | model (CLI id)     | engine | cost | intelligence | taste |
 |--------------------|--------|------|--------------|-------|
-| `gpt-6.2-astra`    | codex  | 9    | 8            | 5     |
+| `gpt-6.3-astra`    | codex  | 9    | 8            | 5     |
 | `claude-opus-5-5`  | claude | 4    | 7            | 8     |
 | `claude-fable-5-2` | claude | 2    | 9            | 9     |
 

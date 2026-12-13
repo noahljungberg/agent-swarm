@@ -22,6 +22,7 @@ export interface Worker {
   effort?: string | undefined;
   branch?: string | undefined;  // set when we made it a worktree
   advisor: boolean;             // a council member: answers the user's own prompt, never edits
+  attached: boolean;            // its session is a chat the user already had, not one we started
   session: string | null;       // null until its first turn starts
 }
 

@@ -5,7 +5,8 @@ import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { parseArgs } from 'node:util';
-import { COUNCIL, WORKER_MODELS } from './engines/index.ts';
+import type { Chat } from './engines/chats.ts';
+import { CHATS, COUNCIL, WORKER_MODELS } from './engines/index.ts';
 import { git } from './git.ts';
 import * as store from './store.ts';
 import { work } from './worker.ts';
@@ -14,6 +15,7 @@ const HELP = `agent-swarm: give tasks to persistent worker agents and collect th
 
   agent-swarm run NAME [options] -- TASK   give NAME a task. Hires NAME if new, else continues its conversation
   agent-swarm ask THREAD [--to A,B] [--new]     send the prompt on stdin, unchanged, to the council and print every answer
+  agent-swarm chats [WORDS]                the user's existing chats with each member, to seat a member in one
   agent-swarm wait [NAME...] [--timeout S] block until they finish, then print every new reply and the uncommitted files
   agent-swarm list                         every worker and what it is doing
   agent-swarm log NAME [LINES]             what NAME did, step by step
@@ -39,7 +41,11 @@ ask gives each member the same prompt in its own chat and blocks like wait (same
 The prompt comes on stdin only, so it arrives byte for byte:  agent-swarm ask THREAD <<'EOF' ... EOF
 The same THREAD continues those chats, a new THREAD starts fresh ones. --new refuses a THREAD that exists.
 --to picks members, default all. A member is the worker THREAD-MEMBER for wait, log, stop and rm.
-Members only answer: they can read files and search the web, never edit.`;
+Members only answer: they can read files and search the web, never edit.
+--chat MEMBER=ID seats a member in a chat the user already has instead of a fresh one, when the seat is
+first filled: a codex thread for astra, a claude code session for fable, an antigravity conversation for
+neon. chats prints each as MEMBER=ID, ready to pass. The prompts are then written into that chat, and it
+stays the seat's chat. Wrong id? agent-swarm rm THREAD-MEMBER, then ask again. chats takes words in any order.`;
 
 function fail(message: string): never {
   console.error(`agent-swarm: ${message}`);
@@ -142,7 +148,7 @@ function run(args: string[]): void {
     if (!Object.hasOwn(WORKER_MODELS, engine)) fail(`unknown engine ${engine}. Use ${Object.keys(WORKER_MODELS).join(' or ')}`);
     const defaults = WORKER_MODELS[engine]!;
     const cwd = values.worktree ? addWorktree(here, name) : here;
-    worker = { name, engine, cwd, model: values.model ?? defaults.model, effort: values.effort ?? defaults.effort, branch: values.worktree ? `agent/${name}` : undefined, advisor: false, session: null };
+    worker = { name, engine, cwd, model: values.model ?? defaults.model, effort: values.effort ?? defaults.effort, branch: values.worktree ? `agent/${name}` : undefined, advisor: false, attached: false, session: null };
     store.saveWorker(worker);
   }
   const queuedBehind = busy(name);
@@ -230,7 +236,7 @@ async function wait(args: string[]): Promise<void> {
 async function ask(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
-    options: { to: { type: 'string' }, new: { type: 'boolean' }, timeout: { type: 'string' } },
+    options: { to: { type: 'string' }, new: { type: 'boolean' }, chat: { type: 'string', multiple: true }, timeout: { type: 'string' } },
   });
   // the prompt is the user's own words, so it comes on stdin only: a stray argument can never stand in for it
   if (positionals.length !== 1) fail("ask takes one THREAD name, and the prompt goes on stdin:  agent-swarm ask THREAD <<'EOF' ... EOF");
@@ -241,21 +247,35 @@ async function ask(args: string[]): Promise<void> {
   const here = realpathSync(process.cwd());
   const members = [...new Set((values.to ?? Object.keys(COUNCIL).join(',')).split(',').filter(Boolean))];
   if (!members.length) fail(`--to names no member. Use ${Object.keys(COUNCIL).join(', ')}`);
+  // --chat MEMBER=ID: the chat a member's seat starts in. Only a full id, exactly as the engine writes it
+  const chatOf = new Map<string, string>();
+  for (const spec of values.chat ?? []) {
+    const [, member, id] = /^([a-z]+)=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(spec)
+      ?? fail(`--chat takes MEMBER=ID, with the id as agent-swarm chats prints it. Got ${spec}`);
+    if (!members.includes(member!)) fail(`--chat names ${member}, who is not being asked`);
+    // a second writer in the transcript this very session is writing
+    if (id === process.env['CLAUDE_CODE_SESSION_ID']) fail(`${id} is the chat you are running in. A member cannot be seated in it`);
+    if (chatOf.has(member!)) fail(`one chat per member: ${member} was given two. For a second chat use a second thread name`);
+    chatOf.set(member!, id!);
+  }
   const seats = members.map((member) => {
     if (!Object.hasOwn(COUNCIL, member)) fail(`unknown council member ${member}. Use ${Object.keys(COUNCIL).join(', ')}`);
     const name = `${thread}-${member}`;
-    return { name, seat: COUNCIL[member]!, hired: lookup(name, here) };
+    return { name, seat: COUNCIL[member]!, hired: lookup(name, here), chat: chatOf.get(member) };
   });
   // check every seat before starting any, so a bad one does not leave half the council asked
-  for (const { name, hired } of seats) {
+  for (const { name, hired, chat } of seats) {
     if (hired && !hired.advisor) fail(`${name} is already a worker. Pick another thread name`);
     if (hired && values.new) fail(`thread ${thread} already exists (${name}). Pick another name, or drop --new to continue it`);
+    // also where a mistyped id ends up: the seat exists but its chat was never found
+    if (hired && chat && hired.session !== chat) fail(`${name} is already seated in another chat. To seat it in ${chat}: agent-swarm rm ${name}, then ask again`);
   }
   const turns = Math.max(...seats.map(({ name }) => store.loadTurn(name)?.n ?? 0));
   console.log(`${thread}: asking ${members.join(', ')} (${turns ? `continuing their chats, ${turns} turn${turns > 1 ? 's' : ''} so far` : 'new chats'})\n`);
-  const workers = seats.map(({ name, seat, hired }) => {
-    const worker: store.Worker = hired ?? { name, ...seat, cwd: here, advisor: true, session: null };
+  const workers = seats.map(({ name, seat, hired, chat }) => {
+    const worker: store.Worker = hired ?? { name, ...seat, cwd: here, advisor: true, attached: chat !== undefined, session: chat ?? null };
     if (!hired) store.saveWorker(worker);
+    if (!hired && chat) console.log(`${name}: continuing the existing chat ${chat}\n`);
     store.enqueue(name, prompt);
     return worker;
   });
@@ -263,6 +283,22 @@ async function ask(args: string[]): Promise<void> {
 }
 
 // --- the rest ---
+
+async function chats(words: string[]): Promise<void> {
+  const found: Array<Chat & { member: string }> = [];
+  await Promise.all(Object.entries(COUNCIL).map(async ([member, { engine }]) => {
+    // a member whose engine is not installed must not hide the others' chats
+    try { for (const chat of await CHATS[engine]!(words)) found.push({ member, ...chat }); }
+    catch (err) { console.error(`${member}: can't list its chats: ${(err as Error).message}`); }
+  }));
+  if (!found.length) { console.log(words.length ? `no chat matches "${words.join(' ')}"` : 'no chats'); return; }
+  // MEMBER=ID as --chat takes it, last used (local time), title, where it works. Last used first
+  for (const chat of found.sort((a, b) => b.updatedAt - a.updatedAt)) {
+    // sv-SE writes a date the ISO way, 2026-12-13 04:36
+    const used = new Date(chat.updatedAt * 1000).toLocaleString('sv-SE').slice(0, 16);
+    console.log(`${chat.member}=${chat.id}  ${used}  ${chat.title}${chat.cwd ? `  (${chat.cwd})` : ''}`);
+  }
+}
 
 function list(): void {
   const workers = store.listWorkers().map((name) => store.loadWorker(name)).filter((w) => w !== null);
@@ -306,7 +342,7 @@ async function rm(args: string[]): Promise<void> {
 }
 
 const commands: Record<string, (args: string[]) => unknown> = {
-  run, ask, wait, list, log, stop, rm,
+  run, ask, chats, wait, list, log, stop, rm,
   _work: (args) => work(args[0]!),  // the detached runner, started by run
   help: () => console.log(HELP),
 };

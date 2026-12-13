@@ -55,7 +55,7 @@ agent-swarm rm coder
 - `run` hires the worker if the name is new, otherwise continues its conversation.
   A name belongs to the git repo it was hired in.
   A task for a busy worker queues behind its current turn.
-- Codex workers default to `gpt-6.2-astra` at `xhigh`, Claude workers to
+- Codex workers default to `gpt-6.3-astra` at `xhigh`, Claude workers to
   `claude-opus-5-5`. The defaults live in `src/engines/index.ts`.
 - `--worktree` gives a worker its own git worktree and branch `agent/<name>`.
 - Workers never commit. Codex's sandbox cannot write `.git`, so the orchestrator
@@ -81,6 +81,12 @@ PROMPT
 - Each member has its own chat per thread name, so a follow-up `ask` on the same
   thread continues all of them.
 - The prompt comes on stdin only, so it reaches every member byte for byte.
+- `--chat member=<id>` seats a member in a chat you already have, so it answers
+  with that chat's history and the prompts are written into it: a Codex thread
+  for Astra (the ChatGPT app's too), a Claude Code session for Fable, an
+  Antigravity conversation for Neon. `agent-swarm chats <words>` finds them by
+  title and prints each as `member=id`. The chat is resumed read-only on the
+  council's model.
 - Members only answer. They can read files and search the web, and they
   run without your hooks and plugins (Claude also without `CLAUDE.md`). Codex
   still reads `~/.codex/AGENTS.md` and Antigravity still reads
@@ -103,7 +109,7 @@ skills/council/
   SKILL.md            how a host model runs the council
 skills/agent-swarm/
   SKILL.md            orchestration workflow
-  src/cli.ts          the commands: run, ask, wait, list, log, stop, rm
+  src/cli.ts          the commands: run, ask, chats, wait, list, log, stop, rm
   src/worker.ts       the detached runner: drains one worker's queue, a turn at a time
   src/store.ts        a worker on disk: config, queue, turns, log, runner lock
   src/git.ts          git helper

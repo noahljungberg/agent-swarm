@@ -81,6 +81,60 @@ nothing before that. At xhigh an answer can take several minutes.
 `agent-swarm` has to run outside any sandbox your own harness applies: it starts
 the other models' CLIs, which need the network and their own login.
 
+## A member in a chat the user already has
+
+The user may point a member at one of their own chats: "ask my pricing chat in
+ChatGPT about this", "have Fable continue the zoo session", "ask my Antigravity
+chat about the migration". That member then sits in that chat instead of a fresh
+one: it has the chat's whole history, and the council's prompts are written into
+it.
+
+| The user's chat                                   | Member  |
+|---------------------------------------------------|---------|
+| Codex thread (the ChatGPT app keeps its own here)  | `astra` |
+| Claude Code session (the Claude app's Code tab too) | `fable` |
+| Antigravity conversation                          | `neon`  |
+
+```bash
+agent-swarm chats pricing        # the user's chats with every member, matching a word
+
+agent-swarm ask <thread> --new --to astra,neon --chat astra=<id> --timeout 540 <<'COUNCIL_PROMPT'
+<the user's message, exactly as they wrote it>
+COUNCIL_PROMPT
+```
+
+- **Find the chat with `agent-swarm chats <words>`.** Each line starts with
+  `member=id`, which is exactly what `--chat` takes, then last use (local time),
+  title and folder, last used first; the words may come in any order. If more
+  than one could be the chat they mean, show them the candidates and ask. Never
+  guess: the prompt is written into the chat you pick. Chats the council started
+  itself are in that list too, titled by a prompt. Antigravity cuts long titles
+  short, so search a Neon chat by its first words.
+- **`--chat member=<id>` goes on the first `ask` of the thread only.** After that
+  the thread name alone keeps the member in that chat. Several members can each
+  be given a chat: repeat `--chat`.
+- **One chat per member per thread.** For two chats of the same member, use two
+  thread names.
+- **A member given a chat is asked even when it is your own model:** add it to
+  `--to`. Never seat a member in the chat you are running in yourself (in
+  Claude Code `agent-swarm` refuses it).
+- **What cannot be reached:** a chatgpt.com, claude.ai or Gemini app conversation
+  that is not one of the three kinds above; say so.
+- **Every later prompt on that thread goes into the chat too,** since the council
+  stays on. When the user moves to another subject, start a new thread name (with
+  `--new`, without `--chat`) so their chat is left alone.
+- **Tell the user what it does to their chat:** the prompts and answers appear in
+  it, and it is resumed read-only on the council's model at xhigh. They should
+  not have a turn running in that chat at the same time. In a Neon chat one more
+  message can appear: when Neon calls a tool it may not use, `agent-swarm` tells
+  it there to answer without the tool.
+- **Where the member reads files from:** Astra and Neon stay in the chat's own
+  folder (Astra moves to yours when that folder no longer exists, Neon gets yours
+  as a second one). Fable reads from where you called.
+- **A wrong id:** that member fails, saying the chat was not found, and never
+  falls back to an empty chat. Run `agent-swarm rm <thread>-<member>`, then ask again with the
+  right id. The other members keep their chats.
+
 ## 2. Write your own answer while they think
 
 Answer the prompt yourself before you read theirs, so your view is your own.

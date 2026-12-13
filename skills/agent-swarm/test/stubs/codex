@@ -13,6 +13,14 @@ const send = (msg) => console.log(JSON.stringify(msg));
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') send({ id, result: {} });
+  else if (method === 'thread/list') {
+    // codex-threads.json = the user's existing chats. Two per page, so paging is exercised
+    // stored oldest first: only a caller that asks for last-used order gets it
+    const stored = JSON.parse(readFileSync(join(home, 'codex-threads.json'), 'utf8'));
+    const all = params.sortKey === 'updated_at' ? stored.toReversed() : stored;
+    const start = Number(params.cursor ?? 0);
+    send({ id, result: { data: all.slice(start, start + 2), nextCursor: start + 2 < all.length ? String(start + 2) : null } });
+  }
   else if (method === 'thread/start') {
     const thread = randomUUID();
     writeFileSync(file(thread), '0');
@@ -20,12 +28,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ id, result: { thread: { id: thread } } });
   } else if (method === 'thread/resume') {
     writeFileSync(join(home, 'codex-resume.json'), JSON.stringify(params));
-    if (existsSync(file(params.threadId))) send({ id, result: { thread: { id: params.threadId } } });
+    // codex-<id>.cwd = the folder that chat lives in, default: one that exists
+    const at = existsSync(`${file(params.threadId)}.cwd`) ? readFileSync(`${file(params.threadId)}.cwd`, 'utf8') : process.cwd();
+    if (existsSync(file(params.threadId))) send({ id, result: { thread: { id: params.threadId, ...(at === 'OMIT' ? {} : { cwd: at }) } } });
     else send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
   } else if (method === 'turn/start') {
     const prompt = params.input[0].text.trim();
     writeFileSync(join(home, 'codex-prompt.txt'), prompt);
     writeFileSync(join(home, 'codex-effort.txt'), String(params.effort));
+    writeFileSync(join(home, 'codex-turn-cwd.txt'), String(params.cwd));
     const turn = Number(readFileSync(file(params.threadId), 'utf8')) + 1;
     writeFileSync(file(params.threadId), String(turn));
     send({ id, result: { turn: { id: 't' } } });

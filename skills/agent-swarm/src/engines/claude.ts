@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { type Chat, MOST, hasWords, oneLine } from './chats.ts';
 import { SessionLostError, type TurnRequest } from './types.ts';
 
 type Json = Record<string, any>;
@@ -56,4 +60,52 @@ export function claudeTurn(req: TurnRequest): Promise<string> {
       reject(!fresh && /no conversation found/i.test(message) ? new SessionLostError(message) : new Error(message));
     });
   });
+}
+
+// A record's own field, from the last record of a transcript that has it. A transcript runs to 100s of
+// MB, so it is searched as bytes and only the lines that mention the field are parsed
+function lastField(transcript: Buffer, field: string): string {
+  let end = transcript.length;
+  while (end > 0) {
+    const at = transcript.lastIndexOf(`"${field}":"`, end - 1);
+    if (at < 0) break;
+    const start = transcript.lastIndexOf('\n', at) + 1;
+    const stop = transcript.indexOf('\n', at);
+    try {
+      const value = (JSON.parse(transcript.subarray(start, stop < 0 ? transcript.length : stop).toString()) as Json)[field];
+      if (typeof value === 'string') return value;
+    } catch { /* a line cut short mid-write */ }
+    end = start;  // it was a tool call's field of the same name, look further back
+  }
+  return '';
+}
+
+// what could be read of dir, a folder that cannot be read has nothing
+function entries(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
+// The user's own claude code sessions (the desktop app keeps its sessions here too), last used first,
+// whose title or last prompt contains every word. No words matches all
+export function claudeChats(words: string[]): Chat[] {
+  const root = join(process.env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), 'projects');
+  // one transcript per session: projects/FOLDER/SESSION.jsonl
+  const transcripts = readdirSync(root).flatMap((folder) => entries(join(root, folder)).filter((file) => /^[0-9a-f-]{36}\.jsonl$/.test(file)).map((file) => {
+    const path = join(root, folder, file);
+    return { id: file.slice(0, 36), path, usedAt: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0 };
+  })).sort((a, b) => b.usedAt - a.usedAt);
+  const found: Chat[] = [];
+  // ponytail: reads the 1000 most recently used transcripts whole until MOST match, about a second when
+  // little matches. Keep an index if that gets slow
+  for (const { id, path, usedAt } of transcripts.slice(0, 1000)) {
+    if (found.length === MOST) break;
+    if (found.some((chat) => chat.id === id)) continue;  // a session can have a transcript in two folders, the newer one is it
+    let transcript: Buffer;
+    try { transcript = readFileSync(path); } catch { continue; }  // gone since it was listed, or not ours to read
+    const name = lastField(transcript, 'customTitle');
+    const prompt = lastField(transcript, 'lastPrompt');
+    if (!hasWords(`${name}\n${prompt}`, words)) continue;
+    found.push({ id, title: oneLine(name || prompt), updatedAt: Math.floor(usedAt / 1000), cwd: lastField(transcript, 'cwd') });
+  }
+  return found;
 }
