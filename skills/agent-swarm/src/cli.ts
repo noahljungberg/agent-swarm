@@ -42,9 +42,9 @@ The prompt comes on stdin only, so it arrives byte for byte:  agent-swarm ask TH
 The same THREAD continues those chats, a new THREAD starts fresh ones. --new refuses a THREAD that exists.
 --to picks members, default all. A member is the worker THREAD-MEMBER for wait, log, stop and rm.
 Members only answer: they can read files and search the web, never edit.
---chat MEMBER=ID seats a member in a chat the user already has instead of a fresh one, when the seat is
-first filled: a codex thread for astra (ids from agent-swarm chats), a claude session id for fable, an
-agy conversation id for neon. The prompts are then written into that chat, and it stays the seat's chat.`;
+--chat astra=ID seats astra in a codex thread the user already has (ids from agent-swarm chats) instead
+of a fresh chat, when the seat is first filled. The prompts are then written into that chat, and it stays
+the seat's chat. Wrong id? agent-swarm rm THREAD-astra, then ask again. chats takes words in any order.`;
 
 function fail(message: string): never {
   console.error(`agent-swarm: ${message}`);
@@ -246,13 +246,17 @@ async function ask(args: string[]): Promise<void> {
   const here = realpathSync(process.cwd());
   const members = [...new Set((values.to ?? Object.keys(COUNCIL).join(',')).split(',').filter(Boolean))];
   if (!members.length) fail(`--to names no member. Use ${Object.keys(COUNCIL).join(', ')}`);
-  // --chat MEMBER=ID: the chat a member's seat starts in. The id ends up in an engine's argv, so it must look like one
+  // --chat MEMBER=ID: the chat a member's seat starts in. Only a full thread id, exactly as codex writes it
   const chatOf = new Map<string, string>();
   for (const spec of values.chat ?? []) {
-    const [member = '', id = ''] = spec.split('=');
-    if (!/^[0-9a-f][0-9a-f-]{7,63}$/i.test(id)) fail(`--chat takes MEMBER=ID, with the id as agent-swarm chats prints it. Got ${spec}`);
-    if (!members.includes(member)) fail(`--chat names ${member || '(nobody)'}, who is not being asked`);
-    chatOf.set(member, id);
+    const [, member, id] = /^([a-z]+)=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(spec)
+      ?? fail(`--chat takes MEMBER=ID, with the id as agent-swarm chats prints it. Got ${spec}`);
+    if (!members.includes(member!)) fail(`--chat names ${member}, who is not being asked`);
+    // resuming someone else's chat is only checked for codex. claude finds a session only from its own
+    // project folder, and what agy does with an unknown id is not known
+    if (COUNCIL[member!]?.engine !== 'codex') fail(`only astra can be seated in an existing chat (a codex thread), not ${member}`);
+    if (chatOf.has(member!)) fail(`one chat per member: ${member} was given two. For a second chat use a second thread name`);
+    chatOf.set(member!, id!);
   }
   const seats = members.map((member) => {
     if (!Object.hasOwn(COUNCIL, member)) fail(`unknown council member ${member}. Use ${Object.keys(COUNCIL).join(', ')}`);
@@ -263,7 +267,8 @@ async function ask(args: string[]): Promise<void> {
   for (const { name, hired, chat } of seats) {
     if (hired && !hired.advisor) fail(`${name} is already a worker. Pick another thread name`);
     if (hired && values.new) fail(`thread ${thread} already exists (${name}). Pick another name, or drop --new to continue it`);
-    if (hired && chat && hired.session !== chat) fail(`${name} already has its own chat. Use a new thread name to seat it in ${chat}`);
+    // also where a mistyped id ends up: the seat exists but its chat was never found
+    if (hired && chat && hired.session !== chat) fail(`${name} is already seated in another chat. To seat it in ${chat}: agent-swarm rm ${name}, then ask again`);
   }
   const turns = Math.max(...seats.map(({ name }) => store.loadTurn(name)?.n ?? 0));
   console.log(`${thread}: asking ${members.join(', ')} (${turns ? `continuing their chats, ${turns} turn${turns > 1 ? 's' : ''} so far` : 'new chats'})\n`);
@@ -279,13 +284,13 @@ async function ask(args: string[]): Promise<void> {
 
 // --- the rest ---
 
-async function chats(args: string[]): Promise<void> {
-  const query = args.join(' ');
-  const found = await codexChats(query);
-  if (!found.length) { console.log(query ? `no codex chat matches "${query}"` : 'no codex chats'); return; }
-  // id, last used, title, where it works. The id is what --chat astra=ID takes
+async function chats(words: string[]): Promise<void> {
+  const found = await codexChats(words);
+  if (!found.length) { console.log(words.length ? `no codex chat matches "${words.join(' ')}"` : 'no codex chats'); return; }
+  // id, last used (local time), title, where it works. The id is what --chat astra=ID takes
   for (const chat of found) {
-    console.log(`${chat.id}  ${new Date(chat.updatedAt * 1000).toISOString().slice(0, 16).replace('T', ' ')}  ${chat.title}  (${chat.cwd})`);
+    // sv-SE writes a date the ISO way, 2026-12-13 04:36
+    console.log(`${chat.id}  ${new Date(chat.updatedAt * 1000).toLocaleString('sv-SE').slice(0, 16)}  ${chat.title}  (${chat.cwd})`);
   }
 }
 

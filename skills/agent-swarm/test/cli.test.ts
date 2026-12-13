@@ -374,15 +374,21 @@ test('chats finds a codex thread by title, and --chat seats a member in it', () 
   const { home, swarm } = sandbox();
   writeFileSync(join(home, `codex-${ZOO}`), '5');  // the user's own chat, 5 turns in
   writeFileSync(join(home, 'codex-threads.json'), JSON.stringify([
-    { id: 'aaaaaaaa-0000-7000-8000-000000000001', name: null, preview: 'fix the login bug\nplease', updatedAt: 1797133300, cwd: '/x' },
-    { id: ZOO, name: 'Zoo logistics weekly', preview: 'This chat is about', updatedAt: 1797133200, cwd: '/zoo' },
     { id: 'aaaaaaaa-0000-7000-8000-000000000003', name: null, preview: 'are zoo tickets deductible?', updatedAt: 1797133100, cwd: '/t' },
+    { id: ZOO, name: 'Zoo logistics weekly', preview: 'This chat is about', updatedAt: 1797133200, cwd: '/zoo' },
+    { id: 'aaaaaaaa-0000-7000-8000-000000000001', name: null, preview: '\n\rfix the \u001b[31mlogin bug\nplease', updatedAt: 1797133300, cwd: '/x' },
   ]));
   const found = swarm(['chats', 'ZOO']);  // any case, title or first message, across pages
-  assert.match(found.stdout, new RegExp(`${ZOO}  \\S+ \\S+  Zoo logistics weekly  \\(/zoo\\)`));
+  assert.match(found.stdout, new RegExp(`${ZOO}  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d  Zoo logistics weekly  \\(/zoo\\)`));
   assert.match(found.stdout, /000000000003 .* are zoo tickets deductible\?/);
   assert.doesNotMatch(found.stdout, /login bug/);
-  assert.match(swarm(['chats']).stdout, /fix the login bug  \(\/x\)/);  // no query lists the recent ones, one line each
+  assert.match(swarm(['chats', 'weekly', 'zoo']).stdout, /Zoo logistics weekly/);  // every word, in any order
+  assert.match(swarm(['chats', 'weekly', 'tickets']).stdout, /^no codex chat matches/);  // no single chat has both
+  // no query lists them last used first, one clean line each: the first line with text, no control characters
+  const all = swarm(['chats']).stdout.trimEnd().split('\n');
+  assert.deepEqual(all.map((line) => line.slice(0, 36)), ['aaaaaaaa-0000-7000-8000-000000000001', ZOO, 'aaaaaaaa-0000-7000-8000-000000000003']);
+  assert.match(all[0]!, /  fix the \[31mlogin bug  \(\/x\)$/);
+  assert.doesNotMatch(all.join(''), /[\r\u001b]/);
   assert.match(swarm(['chats', 'nothing-like-this']).stdout, /no codex chat matches/);
 
   const asked = swarm(['ask', 'zoo', '--new', '--to', 'astra,neon', '--chat', `astra=${ZOO}`], home, 'status?');
@@ -404,6 +410,17 @@ test('chats finds a codex thread by title, and --chat seats a member in it', () 
   swarm(['ask', 'zoo', '--to', 'astra'], home, 'still there?');
   assert.equal(readFileSync(join(home, 'codex-turn-cwd.txt'), 'utf8'), home);
 
+  // a reply that does not say where the chat lives is not a reason to move it
+  writeFileSync(join(home, `codex-${ZOO}.cwd`), 'OMIT');
+  swarm(['ask', 'zoo', '--to', 'astra'], home, 'and now?');
+  assert.equal(readFileSync(join(home, 'codex-turn-cwd.txt'), 'utf8'), 'undefined');
+
+  // the chat disappears later on: the seat fails, it does not move to an empty chat
+  rmSync(join(home, `codex-${ZOO}`));
+  const lost = swarm(['ask', 'zoo', '--to', 'astra'], home, 'hello?');
+  assert.equal(lost.status, 1);
+  assert.match(lost.stdout, /== zoo-astra: failed[^]*no rollout found/);
+
   // a chat we started ourselves is still pinned to its folder on every resume
   swarm(['ask', 'own', '--to', 'astra'], home, 'one');
   swarm(['ask', 'own', '--to', 'astra'], home, 'two');
@@ -417,12 +434,27 @@ test('--chat refuses what it cannot honour, and a missing chat fails instead of 
   assert.match(gone.stdout, /== g-astra: failed, turn 1[^]*no rollout found/);
   assert.doesNotMatch(gone.stdout, /turn 1: hello/);
 
-  for (const spec of ['astra', 'astra=', 'astra=--model', `neon=${ZOO}`, `astra=${ZOO} extra`]) {
-    assert.equal(swarm(['ask', 'b', '--new', '--to', 'astra', '--chat', spec], home, 'x').status, 2, spec);
+  // the way out of a wrong id is to forget that one seat, and the refusal says so
+  const retry = swarm(['ask', 'g', '--to', 'astra', '--chat', 'astra=aaaaaaaa-0000-7000-8000-000000000009'], home, 'hello');
+  assert.equal(retry.status, 2);
+  assert.match(retry.stderr, /agent-swarm rm g-astra/);
+
+  const refuse = (args: string[], message: RegExp) => {
+    const result = swarm(['ask', 'b', '--new', ...args], home, 'x');
+    assert.equal(result.status, 2, args.join(' '));
+    assert.match(result.stderr, message, args.join(' '));
+  };
+  for (const spec of ['astra', 'astra=', 'astra=--model', `astra=${ZOO} extra`, `astra=${ZOO}=--junk`, `astra=${ZOO.toUpperCase()}`, 'astra=abcdef12']) {
+    refuse(['--to', 'astra', '--chat', spec], /--chat takes MEMBER=ID/);
   }
+  refuse(['--to', 'neon', '--chat', `astra=${ZOO}`], /not being asked/);
+  refuse(['--to', 'astra', '--chat', `astra=${ZOO}`, '--chat', 'astra=aaaaaaaa-0000-7000-8000-000000000009'], /one chat per member/);
+  refuse(['--to', 'fable', '--chat', `fable=${ZOO}`], /only astra/);
+  refuse(['--to', 'neon', '--chat', `neon=${ZOO}`], /only astra/);
+
   swarm(['ask', 'own', '--to', 'astra'], home, 'x');
   const taken = swarm(['ask', 'own', '--to', 'astra', '--chat', `astra=${ZOO}`], home, 'y');
   assert.equal(taken.status, 2);
-  assert.match(taken.stderr, /already has its own chat/);
+  assert.match(taken.stderr, /agent-swarm rm own-astra/);
   assert.doesNotMatch(swarm(['list'], home).stdout, /b-astra/);
 });

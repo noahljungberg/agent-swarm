@@ -81,11 +81,11 @@ nothing before that. At xhigh an answer can take several minutes.
 `agent-swarm` has to run outside any sandbox your own harness applies: it starts
 the other models' CLIs, which need the network and their own login.
 
-## A member in a chat the user already has
+## Astra in a chat the user already has
 
-The user may point a member at one of their own chats: "ask my pricing chat in
-ChatGPT about this", "have Astra continue the zoo thread". That member then sits
-in that chat instead of a fresh one: it has the chat's whole history, and the
+The user may point Astra at one of their own Codex chats: "ask my pricing chat
+in ChatGPT about this", "have Astra continue the zoo thread". Astra then sits in
+that chat instead of a fresh one: it has the chat's whole history, and the
 council's prompts are written into it.
 
 ```bash
@@ -96,24 +96,29 @@ agent-swarm ask <thread> --new --to astra,neon --chat astra=<id> --timeout 540 <
 COUNCIL_PROMPT
 ```
 
-- **Find the chat with `agent-swarm chats <words>`.** It prints id, last use,
-  title and folder, newest first. If more than one could be the chat they mean,
-  show them the candidates and ask. Never guess: the prompt is written into the
-  chat you pick.
-- **`--chat <member>=<id>` goes on the first `ask` of the thread only.** After
-  that the thread name alone keeps the member in that chat.
-- **Ask the member the chat belongs to, even if it is your own lab's.** In Codex
-  with a Codex chat, that means `--to astra,...` with `--chat astra=<id>`.
-- **`chats` lists Codex chats only.** A Claude Code session id (`fable`) or an
-  Antigravity conversation id (`neon`) also works with `--chat` if the user gives
-  you the id. A plain chatgpt.com conversation that is not a Codex chat cannot be
-  reached this way; say so.
-- **The chat keeps its own folder,** unless that folder no longer exists, in
-  which case the member works from where you called.
+- **Find the chat with `agent-swarm chats <words>`.** It prints id, last use
+  (local time), title and folder, last used first; the words may come in any
+  order. If more than one could be the chat they mean, show them the candidates
+  and ask. Never guess: the prompt is written into the chat you pick. Chats the
+  council started itself are in that list too, titled by their first prompt.
+- **`--chat astra=<id>` goes on the first `ask` of the thread only.** After that
+  the thread name alone keeps Astra in that chat.
+- **One chat per thread.** For two of the user's chats, use two thread names.
+- **Include `astra` in `--to` even when you are running in Codex.**
+- **Only Astra, only Codex chats.** Fable and Neon cannot be seated in an
+  existing chat, and a chatgpt.com conversation that is not a Codex chat cannot
+  be reached at all; say so.
+- **Every later prompt on that thread goes into the chat too,** since the council
+  stays on. When the user moves to another subject, start a new thread name (with
+  `--new`, without `--chat`) so their chat is left alone.
 - **Tell the user what it does to their chat:** the prompts and answers appear in
-  it, and it is switched to the council's model for that member.
-- If the chat cannot be found, the member fails with that error. It never falls
-  back to an empty chat.
+  it, and it is resumed read-only on the council's model at xhigh. They should
+  not have a turn running in that chat in the app at the same time.
+- **The chat keeps its own folder,** unless that folder no longer exists, in
+  which case Astra works from where you called.
+- **A wrong id:** Astra fails with "no rollout found" and never falls back to an
+  empty chat. Run `agent-swarm rm <thread>-astra`, then ask again with the right
+  id. The other members keep their chats.
 
 ## 2. Write your own answer while they think
 

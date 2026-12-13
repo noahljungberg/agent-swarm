@@ -95,8 +95,8 @@ async function connect(flags: string[], cwd: string): Promise<{ rpc: Rpc; child:
 export interface CodexChat { id: string; title: string; updatedAt: number; cwd: string }
 
 // The user's own codex threads (the ChatGPT app keeps its threads here too), last used first, whose
-// title or first message contains the query. An empty query matches all
-export async function codexChats(query: string): Promise<CodexChat[]> {
+// title or first message contains every word. No words matches all
+export async function codexChats(words: string[]): Promise<CodexChat[]> {
   const { rpc, child } = await connect([], process.cwd());
   try {
     const found: CodexChat[] = [];
@@ -106,9 +106,11 @@ export async function codexChats(query: string): Promise<CodexChat[]> {
     for (let page = 0; page < 10 && found.length < 20; page++) {
       const result: Json = await rpc.request('thread/list', { limit: 100, sortKey: 'updated_at', cursor });
       for (const thread of result['data'] as Json[]) {
-        const text = `${thread['name'] ?? ''}\n${thread['preview'] ?? ''}`;
-        if (!text.toLowerCase().includes(query.toLowerCase())) continue;
-        const title = String(thread['name'] || thread['preview'] || '(no title)').split('\n')[0]!.slice(0, 80);
+        const text = `${thread['name'] ?? ''}\n${thread['preview'] ?? ''}`.toLowerCase();
+        if (!words.every((word) => text.includes(word.toLowerCase()))) continue;
+        // one printable line: the first with text in it, and no control characters to redraw the terminal with
+        const title = String(thread['name'] || thread['preview'] || '').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
+          .split('\n').find((line) => line.trim())?.trim().slice(0, 80) ?? '(no title)';
         found.push({ id: String(thread['id']), title, updatedAt: Number(thread['updatedAt']), cwd: String(thread['cwd']) });
       }
       cursor = result['nextCursor'] as string | null;
@@ -142,7 +144,8 @@ export async function codexTurn(req: TurnRequest): Promise<string> {
     const threadId = String(started['thread']?.id);
     req.onSession(threadId);
     // its own folder is gone (the chat came from another machine) -> commands there fail, so work from ours
-    const stranded = req.attached && !existsSync(String(started['thread']?.cwd));
+    const home = started['thread']?.cwd;
+    const stranded = req.attached && typeof home === 'string' && !existsSync(home);
     return await runTurn(rpc, threadId, req, stranded ? req.cwd : undefined);
   } finally {
     child.kill();
