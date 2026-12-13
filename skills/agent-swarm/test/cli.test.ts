@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -364,4 +364,65 @@ test('council members and workers do not mix', () => {
   assert.equal(swarm(['ask', 'q', '--to', 'gpt'], main, 'y').status, 2);
   assert.equal(swarm(['ask', 'q'], main).status, 2);  // no prompt
   assert.equal(swarm(['run', 'g', '--engine', 'gemini', '--', 'y'], main).status, 2);  // gemini only advises
+});
+
+// --- seating a member in a chat that already exists ---
+
+const ZOO = '01a26d79-56fb-7fd3-8494-a4adf17fe36c';
+
+test('chats finds a codex thread by title, and --chat seats a member in it', () => {
+  const { home, swarm } = sandbox();
+  writeFileSync(join(home, `codex-${ZOO}`), '5');  // the user's own chat, 5 turns in
+  writeFileSync(join(home, 'codex-threads.json'), JSON.stringify([
+    { id: 'aaaaaaaa-0000-7000-8000-000000000001', name: null, preview: 'fix the login bug\nplease', updatedAt: 1797133300, cwd: '/x' },
+    { id: ZOO, name: 'Zoo logistics weekly', preview: 'This chat is about', updatedAt: 1797133200, cwd: '/zoo' },
+    { id: 'aaaaaaaa-0000-7000-8000-000000000003', name: null, preview: 'are zoo tickets deductible?', updatedAt: 1797133100, cwd: '/t' },
+  ]));
+  const found = swarm(['chats', 'ZOO']);  // any case, title or first message, across pages
+  assert.match(found.stdout, new RegExp(`${ZOO}  \\S+ \\S+  Zoo logistics weekly  \\(/zoo\\)`));
+  assert.match(found.stdout, /000000000003 .* are zoo tickets deductible\?/);
+  assert.doesNotMatch(found.stdout, /login bug/);
+  assert.match(swarm(['chats']).stdout, /fix the login bug  \(\/x\)/);  // no query lists the recent ones, one line each
+  assert.match(swarm(['chats', 'nothing-like-this']).stdout, /no codex chat matches/);
+
+  const asked = swarm(['ask', 'zoo', '--new', '--to', 'astra,neon', '--chat', `astra=${ZOO}`], home, 'status?');
+  assert.equal(asked.status, 0);
+  assert.match(asked.stdout, new RegExp(`zoo-astra: continuing the existing chat ${ZOO}`));
+  assert.match(asked.stdout, /== zoo-astra: done, turn 1[^]*turn 6: status\?/);  // 6 = the fake's count for that chat went on
+  assert.match(asked.stdout, /== zoo-neon: done, turn 1[^]*turn 1: status\?/);
+  // the user's chat stays in its own folder: nothing moves it to where the council was called
+  const resumed = JSON.parse(readFileSync(join(home, 'codex-resume.json'), 'utf8'));
+  assert.deepEqual([resumed.threadId, resumed.sandbox, resumed.cwd], [ZOO, 'read-only', undefined]);
+  assert.equal(readFileSync(join(home, 'codex-turn-cwd.txt'), 'utf8'), 'undefined');
+
+  // later prompts on the thread stay in that chat without saying so again
+  assert.match(swarm(['ask', 'zoo', '--to', 'astra'], home, 'more').stdout, /turn 7: more/);
+  assert.equal(swarm(['ask', 'zoo', '--to', 'astra', '--chat', `astra=${ZOO}`], home, 'again').status, 0);
+
+  // a chat whose folder is gone (it came from another machine) works from where the council was called
+  writeFileSync(join(home, `codex-${ZOO}.cwd`), '/no/such/folder/anymore');
+  swarm(['ask', 'zoo', '--to', 'astra'], home, 'still there?');
+  assert.equal(readFileSync(join(home, 'codex-turn-cwd.txt'), 'utf8'), home);
+
+  // a chat we started ourselves is still pinned to its folder on every resume
+  swarm(['ask', 'own', '--to', 'astra'], home, 'one');
+  swarm(['ask', 'own', '--to', 'astra'], home, 'two');
+  assert.equal(JSON.parse(readFileSync(join(home, 'codex-resume.json'), 'utf8')).cwd, home);
+});
+
+test('--chat refuses what it cannot honour, and a missing chat fails instead of starting fresh', () => {
+  const { home, swarm } = sandbox();
+  const gone = swarm(['ask', 'g', '--new', '--to', 'astra', '--chat', `astra=${ZOO}`], home, 'hello');
+  assert.equal(gone.status, 1);
+  assert.match(gone.stdout, /== g-astra: failed, turn 1[^]*no rollout found/);
+  assert.doesNotMatch(gone.stdout, /turn 1: hello/);
+
+  for (const spec of ['astra', 'astra=', 'astra=--model', `neon=${ZOO}`, `astra=${ZOO} extra`]) {
+    assert.equal(swarm(['ask', 'b', '--new', '--to', 'astra', '--chat', spec], home, 'x').status, 2, spec);
+  }
+  swarm(['ask', 'own', '--to', 'astra'], home, 'x');
+  const taken = swarm(['ask', 'own', '--to', 'astra', '--chat', `astra=${ZOO}`], home, 'y');
+  assert.equal(taken.status, 2);
+  assert.match(taken.stderr, /already has its own chat/);
+  assert.doesNotMatch(swarm(['list'], home).stdout, /b-astra/);
 });

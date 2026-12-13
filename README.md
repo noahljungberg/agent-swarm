@@ -81,6 +81,10 @@ PROMPT
 - Each member has its own chat per thread name, so a follow-up `ask` on the same
   thread continues all of them.
 - The prompt comes on stdin only, so it reaches every member byte for byte.
+- `--chat astra=<id>` seats a member in a chat you already have, so it answers
+  with that chat's history and the prompts are written into it.
+  `agent-swarm chats <words>` finds your Codex chats (the ChatGPT app's too) by
+  title. The chat stays in its own folder and is switched to the council's model.
 - Members only answer. They can read files and search the web, and they
   run without your hooks and plugins (Claude also without `CLAUDE.md`). Codex
   still reads `~/.codex/AGENTS.md` and Antigravity still reads
@@ -103,7 +107,7 @@ skills/council/
   SKILL.md            how a host model runs the council
 skills/agent-swarm/
   SKILL.md            orchestration workflow
-  src/cli.ts          the commands: run, ask, wait, list, log, stop, rm
+  src/cli.ts          the commands: run, ask, chats, wait, list, log, stop, rm
   src/worker.ts       the detached runner: drains one worker's queue, a turn at a time
   src/store.ts        a worker on disk: config, queue, turns, log, runner lock
   src/git.ts          git helper
