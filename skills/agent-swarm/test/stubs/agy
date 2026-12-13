@@ -7,6 +7,19 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+if (args[0] === 'conversations') {
+  // gemini-chats.json: [{ id, modified, title }] oldest first, printed the way the real one does:
+  // by size unless --sort age, and only the first few unless --limit 0
+  const listed = join(process.env.FAKE_ENGINE_HOME, 'gemini-chats.json');
+  const chats = existsSync(listed) ? JSON.parse(readFileSync(listed, 'utf8')) : [];
+  if (arg('--sort') !== 'age') chats.reverse();
+  const shown = arg('--limit') === '0' ? chats : chats.slice(0, 2);
+  console.log(`Saved conversations: ${chats.length} (total 1.0 MB)\n`);
+  console.log('ID                                    SIZE      MODIFIED          STATUS  TITLE');
+  for (const [i, chat] of shown.entries()) console.log(`${chat.id}  ${['207.9 KB', '4.7 MB', '512 B'][i % 3]}  ${chat.modified}  ${i % 2 ? 'running' : 'idle'}    ${chat.title}`.trimEnd());
+  if (shown.length < chats.length) console.log(`\nShowing ${shown.length} of ${chats.length} conversations (use --limit 0 to show all).`);
+  process.exit(0);
+}
 const home = process.env.FAKE_ENGINE_HOME;
 const prompt = args.find((a) => a.startsWith('--print=')).slice('--print='.length);
 const out = (event) => console.log(JSON.stringify(event));

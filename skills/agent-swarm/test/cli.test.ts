@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -17,7 +17,7 @@ after(() => { for (const home of homes) rmSync(home, { recursive: true, force: t
 function sandbox(extraEnv: Record<string, string> = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'swarm-')));
   homes.push(home);
-  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, PATH: `${STUBS}:${process.env['PATH']}`, ...extraEnv };
+  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), PATH: `${STUBS}:${process.env['PATH']}`, ...extraEnv };
   // input = the task or prompt on stdin
   const swarm = (args: string[], cwd = home, input = '') => spawnSync(process.execPath, [CLI, ...args], { env, cwd, encoding: 'utf8', input });
   return { home, swarm };
@@ -284,7 +284,7 @@ test('--new refuses a thread that already exists, before anyone is asked', () =>
 
 test('stdin that arrives late is still read', () => {
   const { home } = sandbox();
-  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, PATH: `${STUBS}:${process.env['PATH']}` };
+  const env = { ...process.env, AGENT_SWARM_HOME: join(home, 'state'), FAKE_ENGINE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), PATH: `${STUBS}:${process.env['PATH']}` };
   const out = execFileSync('sh', ['-c', `(sleep 0.4; printf 'late prompt') | "${process.execPath}" "${CLI}" ask q --to astra`], { env, cwd: home, encoding: 'utf8' });
   assert.match(out, /turn 1: late prompt/);
 });
@@ -369,6 +369,8 @@ test('council members and workers do not mix', () => {
 // --- seating a member in a chat that already exists ---
 
 const ZOO = '01a26d79-56fb-7fd3-8494-a4adf17fe36c';
+// unix seconds the way agy prints a time: local, to the minute
+const local = (seconds: number) => new Date(seconds * 1000).toLocaleString('sv-SE').slice(0, 16);
 
 test('chats finds a codex thread by title, and --chat seats a member in it', () => {
   const { home, swarm } = sandbox();
@@ -379,17 +381,19 @@ test('chats finds a codex thread by title, and --chat seats a member in it', () 
     { id: 'aaaaaaaa-0000-7000-8000-000000000001', name: null, preview: '\n\rfix the \u001b[31mlogin bug\nplease', updatedAt: 1797133300, cwd: '/x' },
   ]));
   const found = swarm(['chats', 'ZOO']);  // any case, title or first message, across pages
-  assert.match(found.stdout, new RegExp(`${ZOO}  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d  Zoo logistics weekly  \\(/zoo\\)`));
+  assert.match(found.stdout, new RegExp(`^astra=${ZOO}  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d  Zoo logistics weekly  \\(/zoo\\)`));
   assert.match(found.stdout, /000000000003 .* are zoo tickets deductible\?/);
+  // no claude folder in this sandbox: that member says so, the others are still listed
+  assert.match(found.stderr, /^fable: can't list its chats: .*\n$/);
   assert.doesNotMatch(found.stdout, /login bug/);
   assert.match(swarm(['chats', 'weekly', 'zoo']).stdout, /Zoo logistics weekly/);  // every word, in any order
-  assert.match(swarm(['chats', 'weekly', 'tickets']).stdout, /^no codex chat matches/);  // no single chat has both
+  assert.match(swarm(['chats', 'weekly', 'tickets']).stdout, /^no chat matches/);  // no single chat has both
   // no query lists them last used first, one clean line each: the first line with text, no control characters
   const all = swarm(['chats']).stdout.trimEnd().split('\n');
-  assert.deepEqual(all.map((line) => line.slice(0, 36)), ['aaaaaaaa-0000-7000-8000-000000000001', ZOO, 'aaaaaaaa-0000-7000-8000-000000000003']);
+  assert.deepEqual(all.map((line) => line.slice(0, 42)), ['astra=aaaaaaaa-0000-7000-8000-000000000001', `astra=${ZOO}`, 'astra=aaaaaaaa-0000-7000-8000-000000000003']);
   assert.match(all[0]!, /  fix the \[31mlogin bug  \(\/x\)$/);
   assert.doesNotMatch(all.join(''), /[\r\u001b]/);
-  assert.match(swarm(['chats', 'nothing-like-this']).stdout, /no codex chat matches/);
+  assert.match(swarm(['chats', 'nothing-like-this']).stdout, /no chat matches/);
 
   const asked = swarm(['ask', 'zoo', '--new', '--to', 'astra,neon', '--chat', `astra=${ZOO}`], home, 'status?');
   assert.equal(asked.status, 0);
@@ -449,12 +453,105 @@ test('--chat refuses what it cannot honour, and a missing chat fails instead of 
   }
   refuse(['--to', 'neon', '--chat', `astra=${ZOO}`], /not being asked/);
   refuse(['--to', 'astra', '--chat', `astra=${ZOO}`, '--chat', 'astra=aaaaaaaa-0000-7000-8000-000000000009'], /one chat per member/);
-  refuse(['--to', 'fable', '--chat', `fable=${ZOO}`], /only astra/);
-  refuse(['--to', 'neon', '--chat', `neon=${ZOO}`], /only astra/);
 
   swarm(['ask', 'own', '--to', 'astra'], home, 'x');
   const taken = swarm(['ask', 'own', '--to', 'astra', '--chat', `astra=${ZOO}`], home, 'y');
   assert.equal(taken.status, 2);
   assert.match(taken.stderr, /agent-swarm rm own-astra/);
   assert.doesNotMatch(swarm(['list'], home).stdout, /b-astra/);
+});
+
+test('chats lists every member\'s chats, and --chat seats fable and neon in theirs', () => {
+  const { home, swarm } = sandbox();
+  const HERON = 'bbbbbbbb-1111-4111-8111-000000000001';
+  const EGRET = 'cccccccc-2222-4222-8222-000000000002';
+  // a claude code session: one transcript per session under projects/FOLDER, the title is re-recorded as it changes
+  const project = join(home, 'claude-config', 'projects', '-zoo');
+  mkdirSync(project, { recursive: true });
+  const record = (r: object) => `${JSON.stringify(r)}\n`;
+  writeFileSync(join(project, `${HERON}.jsonl`),
+    record({ type: 'custom-title', customTitle: 'Untitled', sessionId: HERON })
+    + record({ type: 'user', cwd: '/zoo/herons', message: { content: 'the "cwd":"/in/a/prompt" stays a prompt' } })
+    + record({ type: 'custom-title', customTitle: 'Zoo heron census', sessionId: HERON })
+    + record({ type: 'last-prompt', lastPrompt: 'count them again', sessionId: HERON })
+    // a tool call can carry the same field names. Only a record's own fields count
+    + record({ type: 'assistant', message: { content: [{ type: 'tool_use', input: { cwd: '/nested', customTitle: 'nested', lastPrompt: 'nested' } }] } }));
+  utimesSync(join(project, `${HERON}.jsonl`), 1797133250, 1797133250);
+  // the same session also lives on in an older folder: it is one chat, listed as last used
+  mkdirSync(join(project, '..', '-old'));
+  writeFileSync(join(project, '..', '-old', `${HERON}.jsonl`), record({ type: 'custom-title', customTitle: 'zoo before the move' }));
+  utimesSync(join(project, '..', '-old', `${HERON}.jsonl`), 1797130000, 1797130000);
+  // a transcript that cannot be read does not cost the others their place
+  symlinkSync(join(home, 'gone'), join(project, 'eeeeeeee-4444-4444-8444-000000000004.jsonl'));
+  // an untitled one is known by its last prompt, and a subagent transcript is not a chat
+  writeFileSync(join(project, 'dddddddd-3333-4333-8333-000000000003.jsonl'), record({ type: 'last-prompt', lastPrompt: 'zoo budget\nfor next year' }));
+  utimesSync(join(project, 'dddddddd-3333-4333-8333-000000000003.jsonl'), 1797133000, 1797133000);
+  writeFileSync(join(project, 'agent-zoo.jsonl'), record({ type: 'custom-title', customTitle: 'zoo subagent' }));
+  writeFileSync(join(home, 'gemini-chats.json'), JSON.stringify([
+    { id: 'cccccccc-2222-4222-8222-000000000009', modified: local(1790000000), title: 'Enable Remote Login SSH' },
+    { id: 'cccccccc-2222-4222-8222-000000000008', modified: local(1790000100), title: '' },
+    { id: EGRET, modified: local(1797133300), title: 'Zoo Egret Feeding Plan' },
+  ]));
+  writeFileSync(join(home, 'codex-threads.json'), JSON.stringify([{ id: ZOO, name: 'Zoo logistics weekly', preview: '', updatedAt: 1797133200, cwd: '/zoo' }]));
+
+  // each line starts with what --chat takes, and the three engines are merged last used first
+  const found = swarm(['chats', 'zoo']);
+  assert.equal(found.stderr, '');
+  const lines = found.stdout.trimEnd().split('\n');
+  assert.deepEqual(lines.map((line) => line.split('  ')[0]), [`neon=${EGRET}`, `fable=${HERON}`, `astra=${ZOO}`, 'fable=dddddddd-3333-4333-8333-000000000003']);
+  assert.ok(lines[0]!.endsWith(`  ${local(1797133300)}  Zoo Egret Feeding Plan`));  // agy does not say where a chat works
+  assert.match(lines[1]!, /  Zoo heron census  \(\/zoo\/herons\)$/);
+  assert.match(lines[3]!, /  zoo budget$/);
+  assert.match(swarm(['chats', 'census', 'HERON']).stdout, new RegExp(`^fable=${HERON} .*\\n$`));
+  assert.match(swarm(['chats']).stdout, /^neon=cccccccc-2222-4222-8222-000000000008  \S+ \S+  \(no title\)$/m);
+
+  // a claude code host cannot seat fable in the very chat it is running in
+  const own = sandbox({ CLAUDE_CODE_SESSION_ID: HERON });
+  const self = own.swarm(['ask', 'me', '--new', '--to', 'fable', '--chat', `fable=${HERON}`], own.home, 'x');
+  assert.equal(self.status, 2);
+  assert.match(self.stderr, /the chat you are running in/);
+
+  writeFileSync(join(home, `claude-${HERON}`), '3');  // the user's own chats, some turns in
+  writeFileSync(join(home, `gemini-${EGRET}`), '8');
+  const asked = swarm(['ask', 'zoo', '--new', '--chat', `fable=${HERON}`, '--chat', `neon=${EGRET}`], home, 'status?');
+  assert.equal(asked.status, 0);
+  assert.match(asked.stdout, new RegExp(`zoo-fable: continuing the existing chat ${HERON}`));
+  assert.match(asked.stdout, /== zoo-fable: done, turn 1[^]*turn 4: status\?/);
+  assert.match(asked.stdout, /== zoo-neon: done, turn 1[^]*turn 9: status\?/);
+  assert.match(asked.stdout, /== zoo-astra: done, turn 1[^]*turn 1: status\?/);  // not named, so a chat of its own
+  // still read-only, in the chat that was named
+  const claude = JSON.parse(readFileSync(join(home, 'claude-args.json'), 'utf8')) as string[];
+  assert.equal(claude[claude.indexOf('--resume') + 1], HERON);
+  assert.ok(claude.includes('--safe-mode'));
+  const agy = JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')) as string[];
+  assert.deepEqual([agy[agy.indexOf('--conversation') + 1], agy[agy.indexOf('--mode') + 1]], [EGRET, 'plan']);
+  assert.match(swarm(['ask', 'zoo', '--to', 'fable,neon'], home, 'more').stdout, /turn 5: more[^]*turn 10: more/);
+
+  // the chats disappear later on: each seat fails, neither moves to an empty chat
+  rmSync(join(home, `claude-${HERON}`));
+  rmSync(join(home, `gemini-${EGRET}`));
+  const lost = swarm(['ask', 'zoo', '--to', 'fable,neon'], home, 'hello?');
+  assert.equal(lost.status, 1);
+  assert.match(lost.stdout, /== zoo-fable: failed[^]*No conversation found/);
+  assert.match(lost.stdout, /== zoo-neon: failed[^]*not found/);
+  assert.doesNotMatch(lost.stdout, /turn 1: hello\?/);
+});
+
+test('chats lists each member\'s most recently used chats, however many there are', () => {
+  const { home, swarm } = sandbox();
+  const project = join(home, 'claude-config', 'projects', '-many');
+  mkdirSync(project, { recursive: true });
+  const id = (n: number) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  // the higher the number the older the chat, so name order is the wrong order
+  for (let n = 1; n <= 25; n++) {
+    writeFileSync(join(project, `${id(n)}.jsonl`), `${JSON.stringify({ type: 'custom-title', customTitle: `claude chat ${n}` })}\n`);
+    utimesSync(join(project, `${id(n)}.jsonl`), 1797000000 - n * 60, 1797000000 - n * 60);
+  }
+  writeFileSync(join(home, 'gemini-chats.json'), JSON.stringify(
+    Array.from({ length: 25 }, (_, i) => ({ id: id(100 + 25 - i), modified: local(1796000000 - (25 - i) * 60), title: `gemini chat ${25 - i}` }))));
+  const lines = swarm(['chats']).stdout.trimEnd().split('\n');
+  assert.deepEqual(lines.map((line) => line.split('  ')[2]), [
+    ...Array.from({ length: 20 }, (_, i) => `claude chat ${i + 1}`),
+    ...Array.from({ length: 20 }, (_, i) => `gemini chat ${i + 1}`),
+  ]);
 });

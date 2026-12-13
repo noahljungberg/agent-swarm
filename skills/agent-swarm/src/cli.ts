@@ -5,8 +5,8 @@ import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { parseArgs } from 'node:util';
-import { codexChats } from './engines/codex.ts';
-import { COUNCIL, WORKER_MODELS } from './engines/index.ts';
+import type { Chat } from './engines/chats.ts';
+import { CHATS, COUNCIL, WORKER_MODELS } from './engines/index.ts';
 import { git } from './git.ts';
 import * as store from './store.ts';
 import { work } from './worker.ts';
@@ -15,7 +15,7 @@ const HELP = `agent-swarm: give tasks to persistent worker agents and collect th
 
   agent-swarm run NAME [options] -- TASK   give NAME a task. Hires NAME if new, else continues its conversation
   agent-swarm ask THREAD [--to A,B] [--new]     send the prompt on stdin, unchanged, to the council and print every answer
-  agent-swarm chats [WORDS]                the user's existing codex chats (the ChatGPT app's too), to seat a member in one
+  agent-swarm chats [WORDS]                the user's existing chats with each member, to seat a member in one
   agent-swarm wait [NAME...] [--timeout S] block until they finish, then print every new reply and the uncommitted files
   agent-swarm list                         every worker and what it is doing
   agent-swarm log NAME [LINES]             what NAME did, step by step
@@ -42,9 +42,10 @@ The prompt comes on stdin only, so it arrives byte for byte:  agent-swarm ask TH
 The same THREAD continues those chats, a new THREAD starts fresh ones. --new refuses a THREAD that exists.
 --to picks members, default all. A member is the worker THREAD-MEMBER for wait, log, stop and rm.
 Members only answer: they can read files and search the web, never edit.
---chat astra=ID seats astra in a codex thread the user already has (ids from agent-swarm chats) instead
-of a fresh chat, when the seat is first filled. The prompts are then written into that chat, and it stays
-the seat's chat. Wrong id? agent-swarm rm THREAD-astra, then ask again. chats takes words in any order.`;
+--chat MEMBER=ID seats a member in a chat the user already has instead of a fresh one, when the seat is
+first filled: a codex thread for astra, a claude code session for fable, an antigravity conversation for
+neon. chats prints each as MEMBER=ID, ready to pass. The prompts are then written into that chat, and it
+stays the seat's chat. Wrong id? agent-swarm rm THREAD-MEMBER, then ask again. chats takes words in any order.`;
 
 function fail(message: string): never {
   console.error(`agent-swarm: ${message}`);
@@ -246,15 +247,14 @@ async function ask(args: string[]): Promise<void> {
   const here = realpathSync(process.cwd());
   const members = [...new Set((values.to ?? Object.keys(COUNCIL).join(',')).split(',').filter(Boolean))];
   if (!members.length) fail(`--to names no member. Use ${Object.keys(COUNCIL).join(', ')}`);
-  // --chat MEMBER=ID: the chat a member's seat starts in. Only a full thread id, exactly as codex writes it
+  // --chat MEMBER=ID: the chat a member's seat starts in. Only a full id, exactly as the engine writes it
   const chatOf = new Map<string, string>();
   for (const spec of values.chat ?? []) {
     const [, member, id] = /^([a-z]+)=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(spec)
       ?? fail(`--chat takes MEMBER=ID, with the id as agent-swarm chats prints it. Got ${spec}`);
     if (!members.includes(member!)) fail(`--chat names ${member}, who is not being asked`);
-    // resuming someone else's chat is only checked for codex. claude finds a session only from its own
-    // project folder, and what agy does with an unknown id is not known
-    if (COUNCIL[member!]?.engine !== 'codex') fail(`only astra can be seated in an existing chat (a codex thread), not ${member}`);
+    // a second writer in the transcript this very session is writing
+    if (id === process.env['CLAUDE_CODE_SESSION_ID']) fail(`${id} is the chat you are running in. A member cannot be seated in it`);
     if (chatOf.has(member!)) fail(`one chat per member: ${member} was given two. For a second chat use a second thread name`);
     chatOf.set(member!, id!);
   }
@@ -285,12 +285,18 @@ async function ask(args: string[]): Promise<void> {
 // --- the rest ---
 
 async function chats(words: string[]): Promise<void> {
-  const found = await codexChats(words);
-  if (!found.length) { console.log(words.length ? `no codex chat matches "${words.join(' ')}"` : 'no codex chats'); return; }
-  // id, last used (local time), title, where it works. The id is what --chat astra=ID takes
-  for (const chat of found) {
+  const found: Array<Chat & { member: string }> = [];
+  await Promise.all(Object.entries(COUNCIL).map(async ([member, { engine }]) => {
+    // a member whose engine is not installed must not hide the others' chats
+    try { for (const chat of await CHATS[engine]!(words)) found.push({ member, ...chat }); }
+    catch (err) { console.error(`${member}: can't list its chats: ${(err as Error).message}`); }
+  }));
+  if (!found.length) { console.log(words.length ? `no chat matches "${words.join(' ')}"` : 'no chats'); return; }
+  // MEMBER=ID as --chat takes it, last used (local time), title, where it works. Last used first
+  for (const chat of found.sort((a, b) => b.updatedAt - a.updatedAt)) {
     // sv-SE writes a date the ISO way, 2026-12-13 04:36
-    console.log(`${chat.id}  ${new Date(chat.updatedAt * 1000).toLocaleString('sv-SE').slice(0, 16)}  ${chat.title}  (${chat.cwd})`);
+    const used = new Date(chat.updatedAt * 1000).toLocaleString('sv-SE').slice(0, 16);
+    console.log(`${chat.member}=${chat.id}  ${used}  ${chat.title}${chat.cwd ? `  (${chat.cwd})` : ''}`);
   }
 }
 

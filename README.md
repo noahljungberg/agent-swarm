@@ -81,11 +81,12 @@ PROMPT
 - Each member has its own chat per thread name, so a follow-up `ask` on the same
   thread continues all of them.
 - The prompt comes on stdin only, so it reaches every member byte for byte.
-- `--chat astra=<id>` seats Astra in a Codex chat you already have, so it answers
-  with that chat's history and the prompts are written into it.
-  `agent-swarm chats <words>` finds your Codex chats (the ChatGPT app's too) by
-  title. The chat stays in its own folder and is resumed read-only on the
-  council's model. Fable and Neon always get chats of their own.
+- `--chat member=<id>` seats a member in a chat you already have, so it answers
+  with that chat's history and the prompts are written into it: a Codex thread
+  for Astra (the ChatGPT app's too), a Claude Code session for Fable, an
+  Antigravity conversation for Neon. `agent-swarm chats <words>` finds them by
+  title and prints each as `member=id`. The chat is resumed read-only on the
+  council's model.
 - Members only answer. They can read files and search the web, and they
   run without your hooks and plugins (Claude also without `CLAUDE.md`). Codex
   still reads `~/.codex/AGENTS.md` and Antigravity still reads

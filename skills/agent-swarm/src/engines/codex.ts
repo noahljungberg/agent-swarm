@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { type Chat, MOST, hasWords, oneLine } from './chats.ts';
 import { SessionLostError, type TurnRequest } from './types.ts';
 
 type Json = Record<string, any>;
@@ -92,31 +93,25 @@ async function connect(flags: string[], cwd: string): Promise<{ rpc: Rpc; child:
   return { rpc, child };
 }
 
-export interface CodexChat { id: string; title: string; updatedAt: number; cwd: string }
-
 // The user's own codex threads (the ChatGPT app keeps its threads here too), last used first, whose
 // title or first message contains every word. No words matches all
-export async function codexChats(words: string[]): Promise<CodexChat[]> {
+export async function codexChats(words: string[]): Promise<Chat[]> {
   const { rpc, child } = await connect([], process.cwd());
   try {
-    const found: CodexChat[] = [];
+    const found: Chat[] = [];
     let cursor: string | null = null;
-    // ponytail: looks through the 1000 most recently used threads and stops at 20 hits.
+    // ponytail: looks through the 1000 most recently used threads and stops at MOST hits.
     // codex has its own searchTerm but it is case-sensitive, so we page and match here
-    for (let page = 0; page < 10 && found.length < 20; page++) {
+    for (let page = 0; page < 10 && found.length < MOST; page++) {
       const result: Json = await rpc.request('thread/list', { limit: 100, sortKey: 'updated_at', cursor });
       for (const thread of result['data'] as Json[]) {
-        const text = `${thread['name'] ?? ''}\n${thread['preview'] ?? ''}`.toLowerCase();
-        if (!words.every((word) => text.includes(word.toLowerCase()))) continue;
-        // one printable line: the first with text in it, and no control characters to redraw the terminal with
-        const title = String(thread['name'] || thread['preview'] || '').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
-          .split('\n').find((line) => line.trim())?.trim().slice(0, 80) ?? '(no title)';
-        found.push({ id: String(thread['id']), title, updatedAt: Number(thread['updatedAt']), cwd: String(thread['cwd']) });
+        if (!hasWords(`${thread['name'] ?? ''}\n${thread['preview'] ?? ''}`, words)) continue;
+        found.push({ id: String(thread['id']), title: oneLine(String(thread['name'] || thread['preview'] || '')), updatedAt: Number(thread['updatedAt']), cwd: String(thread['cwd']) });
       }
       cursor = result['nextCursor'] as string | null;
       if (!cursor) break;
     }
-    return found.slice(0, 20);
+    return found.slice(0, MOST);
   } finally {
     child.kill();
   }

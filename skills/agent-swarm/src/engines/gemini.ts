@@ -1,5 +1,7 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import { type Chat, MOST, hasWords, oneLine } from './chats.ts';
 import { SessionLostError, type TurnRequest } from './types.ts';
 
 type Json = Record<string, any>;
@@ -65,4 +67,19 @@ export async function geminiTurn(req: TurnRequest): Promise<string> {
   }
   if (outcome.denied) throw new Error(outcome.denied);
   return outcome.reply;
+}
+
+// The user's own antigravity conversations, last used first, whose title contains every word. No words matches all
+export async function geminiChats(words: string[]): Promise<Chat[]> {
+  // agy has no json for this. One row each, oldest first: ID  SIZE  MODIFIED  STATUS  TITLE.
+  // It cuts a long title short, so only a title's first words can be searched
+  const { stdout } = await promisify(execFile)('agy', ['conversations', 'list', '--limit', '0', '--sort', 'age'], { timeout: 30_000 });
+  const found: Chat[] = [];
+  for (const row of stdout.split('\n').reverse()) {
+    // held by the id and the time, the two columns with a fixed shape
+    const [, id, used, title] = /^([0-9a-f-]{36})\s.*?\s(\d{4}-\d\d-\d\d \d\d:\d\d)\s+\S+\s*(.*)$/.exec(row.trimEnd()) ?? [];
+    if (!id || !hasWords(title!, words)) continue;
+    found.push({ id, title: oneLine(title!), updatedAt: Date.parse(used!.replace(' ', 'T')) / 1000, cwd: '' });
+  }
+  return found.slice(0, MOST);
 }
