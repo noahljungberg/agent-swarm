@@ -23,8 +23,8 @@ const HELP = `agent-swarm: give tasks to persistent worker agents and collect th
   agent-swarm rm NAME                      stop NAME and forget it
 
 run options, used when hiring (a worker keeps them for life):
-  --engine ENGINE   ${Object.entries(WORKER_MODELS).map(([name, e]) => `${name} = ${e.model}${e.effort ? ` ${e.effort}` : ''}`).join(', ')}. Default codex
-  --model ID        override the engine's model
+  --engine ENGINE   ${Object.entries(WORKER_MODELS).map(([name, e]) => `${name} = newest ${e.model}${e.effort ? ` ${e.effort}` : ''}`).join(', ')}. Default codex
+  --model MODEL     a family (opus, fable, astra) = its newest model on every turn, or a full id to pin it
   --effort LEVEL    override the reasoning effort
   --cwd DIR         where it works. Default: here
   --worktree        give it its own git worktree on a new branch agent/NAME, cut from HEAD
@@ -36,7 +36,10 @@ A name belongs to the project (git repo) it was hired in. Call agent-swarm from 
 wait with no names covers this project's workers (not council members, name those). It exits 0 if
 every turn finished ok, 1 if one failed, was stopped or died, 124 on timeout.
 
-The council: ${Object.entries(COUNCIL).map(([name, seat]) => `${name} = ${seat.model}${seat.effort ? ` ${seat.effort}` : ''}`).join(', ')}.
+Models are named by family. Each turn runs on the newest one the engine's CLI offers, and wait, ask and
+list print its full id. Too old? Update that CLI.
+
+The council: ${Object.entries(COUNCIL).map(([name, seat]) => `${name} = newest ${seat.model}${seat.effort ? ` ${seat.effort}` : ''}`).join(', ')}.
 ask gives each member the same prompt in its own chat and blocks like wait (same exit codes, same --timeout).
 The prompt comes on stdin only, so it arrives byte for byte:  agent-swarm ask THREAD <<'EOF' ... EOF
 The same THREAD continues those chats, a new THREAD starts fresh ones. --new refuses a THREAD that exists.
@@ -162,7 +165,7 @@ function run(args: string[]): void {
 function block(name: string, state: string, turn: store.Turn | null, body: string): string {
   if (!turn) return `== ${name}: ${state}\n${body}\n`;
   const s = Math.round(((turn.ended ? Date.parse(turn.ended) : Date.now()) - Date.parse(turn.started)) / 1000);
-  return `== ${name}: ${state}, turn ${turn.n}, ${s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`}\n${body}\n`;
+  return `== ${name}: ${state}, turn ${turn.n}, ${s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`}${turn.model ? `, ${turn.model}` : ''}\n${body}\n`;
 }
 
 // The worker's tree as it is right now, so a commit made since the turn is not listed
@@ -306,7 +309,7 @@ function list(): void {
   for (const worker of workers) {
     const turn = store.loadTurn(worker.name);
     const state = status(worker.name);
-    console.log(`${worker.name.padEnd(18)} ${state.padEnd(8)} ${`${worker.engine} ${worker.model}`.padEnd(24)} ${(turn ? `turn ${turn.n}` : '').padEnd(8)} ${worker.cwd}`);
+    console.log(`${worker.name.padEnd(18)} ${state.padEnd(8)} ${`${worker.engine} ${turn?.model ?? worker.model}`.padEnd(28)} ${(turn ? `turn ${turn.n}` : '').padEnd(8)} ${worker.cwd}`);
     if (state === 'busy') console.log(`  ${store.readLog(worker.name, 1)}`);
   }
 }

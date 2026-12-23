@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { type Chat, MOST, hasWords, oneLine } from './chats.ts';
+import { newest } from './newest.ts';
 import { SessionLostError, type TurnRequest } from './types.ts';
 
 type Json = Record<string, any>;
@@ -122,10 +123,13 @@ export async function codexTurn(req: TurnRequest): Promise<string> {
   // an advisor runs without the user's hooks and plugins, they inject personas into the answer
   const { rpc, child } = await connect(req.advisor ? ['--disable', 'hooks', '--disable', 'plugins'] : [], req.cwd);
   try {
+    const offered = async () => ((await rpc.request('model/list', { limit: 100 }))['data'] as Json[]).map((m) => String(m['model']));
+    const model = await newest(req.model, 'gpt', offered);
+    req.onModel(model);
     const policy = req.advisor
-      ? { model: req.model, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'live' } }
+      ? { model, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'live' } }
       // never-ask + workspace-write: unattended, can edit the cwd, cant write .git (codex protects it on purpose)
-      : { model: req.model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
+      : { model, sandbox: 'workspace-write', approvalPolicy: 'never', developerInstructions: req.rules };
     let started: Json;
     if (req.session) {
       // a chat the user already had stays in its own folder, one we started stays in ours

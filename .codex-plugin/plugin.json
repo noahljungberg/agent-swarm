@@ -1,6 +1,6 @@
 {
   "name": "agent-swarm",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Orchestration skills: hand tasks to persistent Codex/Claude worker agents and review their work (agent-swarm), or send one prompt unchanged to Claude Fable, GPT Astra and Gemini Neon and read every answer (council).",
   "author": {
     "name": "Noah Ljungberg",

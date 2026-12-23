@@ -55,10 +55,18 @@ agent-swarm rm coder        # stop it and forget it
 ```
 
 - **`run` options apply when hiring** and stick for the worker's life:
-  `--engine codex|claude` (default codex), `--model ID`, `--effort LEVEL`,
+  `--engine codex|claude` (default codex), `--model MODEL`, `--effort LEVEL`,
   `--cwd DIR` (default: here), `--worktree`.
-- **Defaults are the model policy.** Codex workers run `gpt-6.3-astra` at `xhigh`,
-  Claude workers run `claude-opus-5-5`. Pass `--model` only to escalate.
+- **Defaults are the model policy.** Codex workers run the newest `astra` at
+  `xhigh`, Claude workers the newest `opus`. Pass `--model` only to escalate.
+- **Name a model by family, not by version.** `astra`, `opus` and `fable` are
+  looked up on every turn, so a worker moves to a new version by itself, also
+  mid-conversation. The full id it ran on is in the header `wait` prints and in
+  `list`. A full id (`--model gpt-6.2-astra`) pins that version for the
+  worker's life: only do that when the user asks for it.
+- **A model you expect is missing?** The lookup sees what the installed CLI
+  offers, and an old CLI does not offer new models. Tell the user to update it
+  (`brew upgrade codex`, `claude update`, `agy update`).
 - **Long tasks go on stdin:** `agent-swarm run coder <<'EOF' ... EOF`.
 - **A task for a busy worker queues** behind its current turn. You get one reply
   back per task.
@@ -114,14 +122,14 @@ Do not hire workers for:
 
 Rankings, higher = better. Cost reflects actual paid cost in practice, not list price. Intelligence is how hard a problem you can hand the model unsupervised. Taste covers UI/UX, code quality, API design, and copy.
 
-| model (CLI id)     | engine | cost | intelligence | taste |
-|--------------------|--------|------|--------------|-------|
-| `gpt-6.3-astra`    | codex  | 9    | 8            | 5     |
-| `claude-opus-5-5`  | claude | 4    | 7            | 8     |
-| `claude-fable-5-2` | claude | 2    | 9            | 9     |
+| model   | engine | cost | intelligence | taste |
+|---------|--------|------|--------------|-------|
+| `astra` | codex  | 9    | 8            | 5     |
+| `opus`  | claude | 4    | 7            | 8     |
+| `fable` | claude | 2    | 9            | 9     |
 
 The two workhorses are the engine defaults. Fable is the escalation path:
-`--engine claude --model claude-fable-5-2`.
+`--engine claude --model fable`.
 
 Gemini is not a worker engine: headless Antigravity cannot be given safe write
 access. It only answers, through the `council` skill.
@@ -132,10 +140,10 @@ Cost is a tie-breaker only; when axes conflict for anything that ships: intellig
 Bulk/mechanical work (clear-spec implementation, data analysis, migrations): codex.
 Anything user-facing (UI, copy, API design) needs taste >= 7: claude, or Fable when Opus falls short.
 Reviews of plans/implementations: claude (Fable for hard ones); optionally add a codex worker as an extra independent perspective.
-Never use Haiku or Sonnet. Never use a previous generation (GPT-5.x, GPT-6.0, Opus 5, Fable 5.1): if the current model is unavailable, report the blocker instead of downgrading.
+Never use Haiku or Sonnet. Never pin a previous version on your own: if the newest model is unavailable, report the blocker instead of downgrading.
 
-A worker's model is fixed when it is hired. To change it, `rm` the worker and
-hire again.
+A worker keeps the family (or pin) it was hired with. To change it, `rm` the
+worker and hire again.
 
 ## Orchestration workflow
 

@@ -24,7 +24,9 @@ writeFileSync(join(home, 'claude-args.json'), JSON.stringify(args));
 writeFileSync(join(home, 'claude-prompt.txt'), prompt);
 writeFileSync(join(home, 'claude-entrypoint.txt'), process.env.CLAUDE_CODE_ENTRYPOINT ?? 'unset');
 
-out({ type: 'system', subtype: 'init', session_id: id });
+// the real one turns an alias into its newest model and says which here
+const model = { opus: 'claude-opus-9', fable: 'claude-fable-9' }[arg('--model')] ?? arg('--model');
+out({ type: 'system', subtype: 'init', session_id: id, model });
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'echo hi' } }] } });
 const touch = /touch (\S+)/.exec(prompt)?.[1];
 if (touch) writeFileSync(touch, 'hi');

@@ -22,7 +22,8 @@ export function claudeTurn(req: TurnRequest): Promise<string> {
   const session = req.session ?? randomUUID();
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose',
-    '--model', req.model, ...(req.effort ? ['--effort', req.effort] : []),
+    '--model', req.model,  // claude knows its families itself: opus = the newest opus
+    ...(req.effort ? ['--effort', req.effort] : []),
     fresh ? '--session-id' : '--resume', session,
     ...(req.advisor
       // safe-mode = no hooks, plugins, skills or CLAUDE.md, so the answer is the model's own.
@@ -42,7 +43,7 @@ export function claudeTurn(req: TurnRequest): Promise<string> {
     createInterface({ input: child.stdout }).on('line', (line) => {
       let event: Json;
       try { event = JSON.parse(line) as Json; } catch { tail = line; return; }
-      if (event['type'] === 'system' && event['subtype'] === 'init') req.onSession(String(event['session_id']));
+      if (event['type'] === 'system' && event['subtype'] === 'init') { req.onSession(String(event['session_id'])); req.onModel(String(event['model'])); }
       else if (event['type'] === 'result') result = event;
       else if (event['type'] === 'assistant') {
         for (const block of (event['message']?.content ?? []) as Json[]) {
