@@ -51,7 +51,7 @@ for (const engine of ['codex', 'claude']) {
     assert.match(swarm(['log', 'a']).stdout, /\$ echo hi/);
 
     const sent = readFileSync(join(home, `${engine}-args.json`), 'utf8');
-    assert.match(sent, engine === 'codex' ? /gpt-6\.3-astra/ : /claude-opus-5-5/);
+    assert.match(sent, engine === 'codex' ? /"gpt-6\.10-astra"/ : /"opus"/);
     assert.match(sent, /You are a worker agent/);
   });
 
@@ -232,14 +232,14 @@ test('ask gives every council member the prompt unchanged, read-only, and prints
 
   const READ_ONLY = ['--safe-mode', '--disable-slash-commands', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', 'dontAsk'];
   const claude = JSON.parse(readFileSync(join(home, 'claude-args.json'), 'utf8')) as string[];
-  assert.deepEqual([...READ_ONLY, 'claude-fable-5-2', 'xhigh'].filter((a) => !claude.includes(a)), []);
+  assert.deepEqual([...READ_ONLY, 'fable', 'xhigh'].filter((a) => !claude.includes(a)), []);
   assert.ok(!claude.includes('--append-system-prompt') && !claude.includes('auto'));
   const codex = JSON.parse(readFileSync(join(home, 'codex-args.json'), 'utf8'));
-  assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.3-astra', 'read-only', undefined, { web_search: 'live' }]);
+  assert.deepEqual([codex.model, codex.sandbox, codex.developerInstructions, codex.config], ['gpt-6.10-astra', 'read-only', undefined, { web_search: 'live' }]);
   assert.deepEqual(codex.argv, ['app-server', '--disable', 'hooks', '--disable', 'plugins']);
   assert.equal(readFileSync(join(home, 'codex-effort.txt'), 'utf8'), 'xhigh');
   const gemini = JSON.parse(readFileSync(join(home, 'gemini-args.json'), 'utf8')) as string[];
-  assert.deepEqual(['gemini-4-neon-xhigh', 'plan', '--disable-slash-commands', '--sandbox'].filter((a) => !gemini.includes(a)), []);
+  assert.deepEqual(['gemini-4.5-neon-xhigh', 'plan', '--disable-slash-commands', '--sandbox'].filter((a) => !gemini.includes(a)), []);
   assert.match(swarm(['log', 'q-neon']).stdout, /read_file note\.txt/);
 
   // the same thread continues each member's own chat, --to picks who is asked (once each)
@@ -554,4 +554,44 @@ test('chats lists each member\'s most recently used chats, however many there ar
     ...Array.from({ length: 20 }, (_, i) => `claude chat ${i + 1}`),
     ...Array.from({ length: 20 }, (_, i) => `gemini chat ${i + 1}`),
   ]);
+});
+
+test('every turn runs on the newest model of its family, and says which', () => {
+  const { home, swarm } = sandbox();
+  const model = () => JSON.parse(readFileSync(join(home, 'codex-resume.json'), 'utf8')).model;
+  // versions are numbers (6.10 is after 6.9), and a preview or another family is not the newest astra
+  const asked = swarm(['ask', 'q', '--new'], home, 'hello').stdout;
+  assert.match(asked, /^== q-fable: done, turn 1, \d+s, claude-fable-9$/m);
+  assert.match(asked, /^== q-astra: done, turn 1, \d+s, gpt-6\.10-astra$/m);
+  assert.match(asked, /^== q-neon: done, turn 1, \d+s, gemini-4\.5-neon-xhigh$/m);
+
+  // a model released later is picked up by a conversation that already exists
+  writeFileSync(join(home, 'codex-models.json'), JSON.stringify(['gpt-7-astra', 'gpt-6.10-astra']));
+  assert.match(swarm(['ask', 'q', '--to', 'astra'], home, 'more').stdout, /^== q-astra: done, turn 2, \d+s, gpt-7-astra$/m);
+  assert.equal(model(), 'gpt-7-astra');
+  assert.match(swarm(['list'], home).stdout, /q-astra .*codex gpt-7-astra/);
+
+  // anything but a bare family name is a pin: used as it is, and it works with no list to look in
+  writeFileSync(join(home, 'codex-models.json'), 'null');
+  writeFileSync(join(home, 'gemini-models-broken'), '');
+  for (const id of ['gpt-6.9-astra', 'codex-auto-review', 'o3']) {
+    const name = `pin-${id.replace('.', '-')}`;
+    swarm(['run', name, '--model', id, '--', 'x'], home);
+    assert.match(swarm(['wait', name], home).stdout, new RegExp(`^== ${name}: done, turn 1, \\d+s, ${id}$`, 'm'));
+    assert.equal(JSON.parse(readFileSync(join(home, 'codex-args.json'), 'utf8')).model, id);
+  }
+  const seat = join(home, 'state', 'workers', 'q-neon', 'worker.json');
+  const before = readFileSync(seat, 'utf8');
+  writeFileSync(seat, JSON.stringify({ ...JSON.parse(before), model: 'gemini-4-neon-xhigh', effort: undefined }));
+  assert.match(swarm(['ask', 'q', '--to', 'neon'], home, 'pinned').stdout, /^== q-neon: done, turn 2, \d+s, gemini-4-neon-xhigh$/m);
+
+  // a family does need the list. Without it the turn fails and says what could not be run
+  writeFileSync(seat, before);
+  assert.match(swarm(['ask', 'q', '--to', 'neon'], home, 'x').stdout, /== q-neon: failed[^]*can't run agy models: /);
+
+  // the family is gone: say so, dont fall back to something else
+  writeFileSync(join(home, 'codex-models.json'), JSON.stringify(['gpt-8-nova']));
+  const gone = swarm(['ask', 'q', '--to', 'astra'], home, 'still there?');
+  assert.equal(gone.status, 1);
+  assert.match(gone.stdout, /== q-astra: failed[^]*no "astra" model[^]*gpt-8-nova/);
 });

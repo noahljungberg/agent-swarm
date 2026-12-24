@@ -30,6 +30,7 @@ export interface Turn {
   n: number;
   task: string;
   started: string;
+  model?: string;        // the full id it runs on, known once the engine has looked it up
   ended?: string;        // missing while running, or forever if the runner died
   ok?: boolean;
   reply?: string;

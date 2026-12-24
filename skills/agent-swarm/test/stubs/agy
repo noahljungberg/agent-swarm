@@ -7,6 +7,12 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const arg = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+if (args[0] === 'models') {
+  console.error('Fetching available models...');
+  if (existsSync(join(process.env.FAKE_ENGINE_HOME, 'gemini-models-broken'))) process.exit(1);
+  for (const id of ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4.5-neon-xhigh', 'gemini-5-carbon-xhigh', 'gemini-helium-xhigh']) console.log(`${id}\t${id}`);
+  process.exit(0);
+}
 if (args[0] === 'conversations') {
   // gemini-chats.json: [{ id, modified, title }] oldest first, printed the way the real one does:
   // by size unless --sort age, and only the first few unless --limit 0

@@ -13,6 +13,13 @@ const send = (msg) => console.log(JSON.stringify(msg));
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') send({ id, result: {} });
+  else if (method === 'model/list') {
+    // codex-models.json = the ids on offer
+    const listed = join(home, 'codex-models.json');
+    const ids = existsSync(listed) ? JSON.parse(readFileSync(listed, 'utf8')) : ['gpt-6.9-astra', 'gpt-6.10-astra', 'gpt-6-astra', 'gpt-7-sol', 'gpt-7-astra-preview'];
+    if (ids === null) send({ id, error: { code: -32603, message: 'model list unavailable' } });
+    else send({ id, result: { data: ids.map((model) => ({ id: model, model })), nextCursor: null } });
+  }
   else if (method === 'thread/list') {
     // codex-threads.json = the user's existing chats. Two per page, so paging is exercised
     // stored oldest first: only a caller that asks for last-used order gets it

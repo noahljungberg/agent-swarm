@@ -55,8 +55,10 @@ agent-swarm rm coder
 - `run` hires the worker if the name is new, otherwise continues its conversation.
   A name belongs to the git repo it was hired in.
   A task for a busy worker queues behind its current turn.
-- Codex workers default to `gpt-6.3-astra` at `xhigh`, Claude workers to
-  `claude-opus-5-5`. The defaults live in `src/engines/index.ts`.
+- Codex workers default to the newest `astra` at `xhigh`, Claude workers to the
+  newest `opus`. The version is looked up on every turn from what the installed
+  CLI offers, and printed with each reply. The families live in
+  `src/engines/index.ts`.
 - `--worktree` gives a worker its own git worktree and branch `agent/<name>`.
 - Workers never commit. Codex's sandbox cannot write `.git`, so the orchestrator
   reviews the diff and commits.
@@ -75,9 +77,9 @@ Should the free tier include the API?
 PROMPT
 ```
 
-- The members are `fable` (Claude Fable 5.2, in Claude Code), `astra` (GPT Astra,
-  in Codex) and `neon` (Gemini 4 Neon, in Antigravity's `agy`), all on xhigh.
-  The exact ids live in `src/engines/index.ts`.
+- The members are `fable` (Claude Fable, in Claude Code), `astra` (GPT Astra,
+  in Codex) and `neon` (Gemini Neon, in Antigravity's `agy`), all on xhigh.
+  Each runs on its family's newest version.
 - Each member has its own chat per thread name, so a follow-up `ask` on the same
   thread continues all of them.
 - The prompt comes on stdin only, so it reaches every member byte for byte.

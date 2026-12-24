@@ -20,9 +20,13 @@ prompts for the council.
 |---------|-----------------------|------------------|
 | `fable` | Claude Fable, xhigh   | Claude Code      |
 | `astra` | GPT Astra, xhigh      | Codex            |
-| `neon`  | Gemini 4 Neon, xhigh  | Antigravity      |
+| `neon`  | Gemini Neon, xhigh    | Antigravity      |
 
-`agent-swarm help` prints the exact model ids.
+Each answers on the newest version of its model, looked up on every prompt. The
+line above each answer names the exact one. If the user expects a newer one, try
+a new thread first: a thread started on a fixed version keeps it. If that shows
+the old one too, the CLI is out of date: tell them to update it (`brew upgrade
+codex`, `claude update`, `agy update`).
 
 You are the third voice, so ask the two that are not your own lab's. Go by the
 harness you are running in, not by which model you think you are:

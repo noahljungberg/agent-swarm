@@ -27,6 +27,7 @@ async function runTurn(name: string, task: string): Promise<void> {
   const attempt = (session: string | null) => ENGINES[worker.engine]!({
     session, prompt: task, advisor: worker.advisor, attached: worker.attached, rules: rules(worker.cwd), cwd: worker.cwd, model: worker.model, effort: worker.effort,
     onSession: (id) => store.saveWorker({ ...worker, session: id }),
+    onModel: (id) => { turn.model = id; store.saveTurn(name, turn); },
     onLog: (line) => store.log(name, oneLine(line)),
   });
   try {

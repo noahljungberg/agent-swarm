@@ -7,9 +7,10 @@ export interface TurnRequest {
   attached: boolean;            // the session is a chat the user already had, not one we started
   rules: string;                // standing worker rules, goes in the engine's system-level slot. Not sent for an advisor
   cwd: string;
-  model: string;
+  model: string;                // a family (astra, opus) -> its newest model, or a full id
   effort?: string | undefined;  // unset -> the engine's own default
   onSession(id: string): void;  // called as soon as the id is known, so a killed turn stays resumable
+  onModel(id: string): void;    // the full id this turn runs on
   onLog(line: string): void;    // one line per thing the worker did
 }
 
