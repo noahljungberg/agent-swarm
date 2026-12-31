@@ -1,8 +1,20 @@
 # agent-swarm
 
-An orchestration skill for Codex / Claude Code. The current AI session becomes an
-orchestrator that hands tasks to persistent Codex and Claude worker agents, waits
-for their replies, and reviews and commits their work.
+Keep your current assistant in charge. Give it persistent coding workers, independent researchers or a project notebook you can carry between hosts.
+
+**For Claude Projects and research**, see [Swarm Projects](PROJECTS.md). The `swarm-projects` skill keeps a small set of named specialist chats per project. Reuse an owner by name or start independent research when you need a clean slate. Local history and reviewable handoffs work across Claude, Codex, Antigravity and Grok. Run `./install.sh` from this checkout, then `swarm-project doctor`. The project tools also support stdio MCP.
+
+```sh
+swarm-project chats example
+swarm-project chat example perf --model gpt-6.3-astra --owns 'Performance and benchmarks' --wait -- 'Review this baseline.'
+swarm-project chat example perf --wait -- 'Which measurement should we repeat?'
+```
+
+Use an existing project ID in place of `example`. A new notebook starts empty and supports four named chats by default. The second message resumes the first chat.
+
+**For work while travelling**, see [Run a project from your phone](TRAVEL.md). Keep a notebook on an always-on SSH host, reuse the same specialists, and let independent tasks fall back when a laptop is asleep. Get a one-way offline copy over Syncthing or SSH.
+
+**For ongoing coding assignments**, use `agent-swarm run`. The current session can delegate to persistent Codex and Claude workers, wait for their replies and review their work.
 
 A worker is a name plus a saved conversation. Nothing runs between tasks: each
 task starts one headless engine process (`codex app-server` or `claude -p`) that
@@ -39,7 +51,7 @@ git clone https://github.com/noahljungberg/agent-swarm ~/agent-swarm
 
 ## Use
 
-The CLI is built for an agent to call, not a person.
+The agent can call the CLI directly. You can also use it from your terminal.
 
 ```bash
 agent-swarm run coder --worktree -- 'Add auth tests. Run npm test.'

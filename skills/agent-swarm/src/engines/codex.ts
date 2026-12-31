@@ -17,6 +17,8 @@ class Rpc {
 
   constructor(child: ChildProcess) {
     this.child = child;
+    // A server can close its pipe while a request is in flight. Its close event rejects pending requests.
+    child.stdin!.on('error', () => {});
     let tail = '';  // last stderr line, the only place codex says why it quit (not logged in, bad config)
     createInterface({ input: child.stderr! }).on('line', (line) => { if (line.trim()) tail = line.trim(); });
     createInterface({ input: child.stdout! }).on('line', (line) => {
@@ -82,8 +84,10 @@ async function runTurn(rpc: Rpc, threadId: string, req: TurnRequest, cwd?: strin
 }
 
 // Starts an app-server and says hello. The caller kills the child when done
-async function connect(flags: string[], cwd: string): Promise<{ rpc: Rpc; child: ChildProcess }> {
-  const child = spawn('codex', ['app-server', ...flags], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+async function connect(flags: string[], cwd: string, env?: NodeJS.ProcessEnv, timeout?: number): Promise<{ rpc: Rpc; child: ChildProcess }> {
+  const child = spawn('codex', ['app-server', ...flags], {
+    cwd, env, stdio: ['pipe', 'pipe', 'pipe'], ...(timeout ? { timeout, killSignal: 'SIGKILL' as const } : {}),
+  });
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', (err) => reject(new Error(`can't run codex: ${err.message}`)));
@@ -92,6 +96,17 @@ async function connect(flags: string[], cwd: string): Promise<{ rpc: Rpc; child:
   await rpc.request('initialize', { clientInfo: { name: 'agent-swarm', version: '1' } }).catch((err) => { child.kill(); throw err; });
   rpc.send({ method: 'initialized' });
   return { rpc, child };
+}
+
+// Label only the thread returned by the first completed project turn. This does not start a model turn.
+export async function nameCodexThread(cwd: string, env: NodeJS.ProcessEnv, threadId: string, name: string, timeout = 3500) {
+  const flags = ['--stdio', '--disable', 'hooks', '--disable', 'plugins', '--disable', 'apps', '--disable', 'memories'];
+  const { rpc, child } = await connect(flags, cwd, env, timeout);
+  try {
+    await rpc.request('thread/name/set', { threadId, name });
+  } finally {
+    child.kill();
+  }
 }
 
 // The user's own codex threads (the ChatGPT app keeps its threads here too), last used first, whose

@@ -78,6 +78,17 @@ export function saveTurn(name: string, turn: Turn): void {
 export const reported = (name: string) => Number(readJson<number>(path(name, 'reported')) ?? 0);
 export const markReported = (name: string, n: number) => writeAtomic(path(name, 'reported'), String(n));
 
+// An engine can resolve while a stop request is racing the runner's SIGTERM handler.
+export function requestStop(name: string, pid: number): void {
+  const turn = loadTurn(name);
+  if (turn && !turn.ended) writeAtomic(path(name, 'stop.json'), JSON.stringify({ pid, n: turn.n, started: turn.started }));
+}
+
+export function stopRequested(name: string, turn: Turn): boolean {
+  const intent = readJson<{ pid: number; n: number; started: string }>(path(name, 'stop.json'));
+  return intent?.pid === process.pid && intent.n === turn.n && intent.started === turn.started;
+}
+
 // --- queue ---
 
 function queued(name: string): string[] {
@@ -100,6 +111,9 @@ export function clearQueue(name: string): void {
 }
 
 // --- runner lock ---
+
+// The current runner can check its own lock without invoking ps during shutdown.
+export const ownsLock = (name: string, pid: number) => readJson<number>(path(name, 'pid')) === pid;
 
 // Pid of the live runner, or null
 export function runnerPid(name: string): number | null {

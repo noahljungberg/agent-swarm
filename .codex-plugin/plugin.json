@@ -1,7 +1,7 @@
 {
   "name": "agent-swarm",
-  "version": "0.6.0",
-  "description": "Orchestration skills: hand tasks to persistent Codex/Claude worker agents and review their work (agent-swarm), or send one prompt unchanged to Claude Fable, GPT Astra and Gemini Neon and read every answer (council).",
+  "version": "0.9.1",
+  "description": "Keep named Claude, Codex, Antigravity and Grok specialists in your existing project. Save memory locally and run independent comparisons or measured relays.",
   "author": {
     "name": "Noah Ljungberg",
     "url": "https://github.com/noahljungberg"
@@ -9,18 +9,33 @@
   "homepage": "https://github.com/noahljungberg/agent-swarm",
   "repository": "https://github.com/noahljungberg/agent-swarm",
   "license": "MIT",
-  "keywords": ["orchestration", "agents", "council", "codex", "claude", "gemini"],
+  "keywords": [
+    "orchestration",
+    "agents",
+    "council",
+    "codex",
+    "claude",
+    "gemini",
+    "grok",
+    "projects",
+    "research",
+    "mcp"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Agent Swarm",
-    "shortDescription": "Hand tasks to persistent Codex/Claude worker agents",
-    "longDescription": "Make the current session an orchestrator: split work into bounded tasks, hand them to persistent Codex and Claude workers that keep their context between tasks, wait for their replies, and review and commit their work.",
+    "shortDescription": "Reuse specialist chats and carry project memory across hosts",
+    "longDescription": "Keep named Claude, Codex, Antigravity and Grok specialists in your existing project. Save memory locally and run independent comparisons or measured relays.",
     "developerName": "Noah Ljungberg",
     "category": "Productivity",
-    "capabilities": ["Instructions", "Lifecycle hooks"],
+    "capabilities": [
+      "Instructions",
+      "Lifecycle hooks"
+    ],
     "websiteURL": "https://github.com/noahljungberg/agent-swarm",
     "defaultPrompt": [
-      "Use agent-swarm. Act as the orchestrator: split the task into bounded worker prompts, hand them to workers with agent-swarm run, wait for them, review and commit their work, and report running/completed/blocked agents plus required user action."
+      "Use agent-swarm. Act as the orchestrator: split the task into bounded worker prompts, hand them to workers with agent-swarm run, wait for them, review and commit their work, and report running/completed/blocked agents plus required user action.",
+      "Use swarm-projects to list my project’s specialists and preview a follow-up in the right existing chat."
     ]
   }
 }
