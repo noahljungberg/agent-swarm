@@ -3,14 +3,42 @@
     "SessionStart": [
       {
         "matcher": "startup|resume|clear|compact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/install-path.sh\" || exit 0",
-            "timeout": 5,
-            "statusMessage": "Linking agent-swarm CLI..."
-          }
-        ]
+        "hooks": [{
+          "type": "command",
+          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/install-path.sh\" || exit 0",
+          "timeout": 5,
+          "statusMessage": "Linking agent-swarm commands..."
+        }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__hearthbot__.*",
+        "hooks": [{
+          "type": "command",
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-swarm/src/projects/cli.ts\" hook",
+          "timeout": 30,
+          "async": true
+        }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{
+          "type": "command",
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-swarm/src/projects/cli.ts\" hook",
+          "timeout": 30,
+          "async": true
+        }]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [{
+          "type": "command",
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-swarm/src/projects/cli.ts\" hook",
+          "timeout": 30
+        }]
       }
     ]
   }

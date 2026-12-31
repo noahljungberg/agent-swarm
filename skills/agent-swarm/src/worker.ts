@@ -14,6 +14,7 @@ const rules = (cwd: string) => `You are a worker agent. An orchestrator agent gi
 - End every reply with: what you changed, what you ran to verify it and the result, and any blockers or open questions.`;
 
 function endTurn(name: string, turn: store.Turn, outcome: { ok: boolean; reply?: string; error?: string }): void {
+  if (store.stopRequested(name, turn)) outcome = { ok: false, error: 'stopped' };
   store.saveTurn(name, { ...turn, ...outcome, ended: new Date().toISOString() });
   store.log(name, outcome.ok ? `turn ${turn.n} done\n${outcome.reply}` : `turn ${turn.n} failed: ${outcome.error}`);
 }
@@ -34,7 +35,7 @@ async function runTurn(name: string, task: string): Promise<void> {
     let lost = '';
     const reply = await attempt(worker.session).catch((err) => {
       // a seat put in the user's own chat must not quietly carry on in an empty one
-      if (!(err instanceof SessionLostError) || worker.attached) throw err;
+      if (!(err instanceof SessionLostError) || worker.attached || store.stopRequested(name, turn)) throw err;
       lost = '(this worker\'s earlier conversation is gone, it started fresh without that context)\n';
       return attempt(null);
     });
@@ -46,8 +47,9 @@ async function runTurn(name: string, task: string): Promise<void> {
 
 export async function work(name: string): Promise<void> {
   if (!store.lock(name)) return;  // another runner already has it
-  // `stop` SIGTERMs our whole process group, so the engine and its tools die with us
+  // Save the stop before the caller terminates remaining tools in our process group.
   process.on('SIGTERM', () => {
+    if (!store.ownsLock(name, process.pid)) process.exit(0);
     const turn = store.loadTurn(name);
     if (turn && !turn.ended) endTurn(name, turn, { ok: false, error: 'stopped' });
     store.unlock(name);

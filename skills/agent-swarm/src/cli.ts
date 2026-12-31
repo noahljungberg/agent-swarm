@@ -10,9 +10,11 @@ import { CHATS, COUNCIL, WORKER_MODELS } from './engines/index.ts';
 import { git } from './git.ts';
 import * as store from './store.ts';
 import { work } from './worker.ts';
+import { terminateGroup } from './process-group.ts';
 
 const HELP = `agent-swarm: give tasks to persistent worker agents and collect their replies
 
+  agent-swarm project help                 named specialists, portable project memory and independent research
   agent-swarm run NAME [options] -- TASK   give NAME a task. Hires NAME if new, else continues its conversation
   agent-swarm ask THREAD [--to A,B] [--new]     send the prompt on stdin, unchanged, to the council and print every answer
   agent-swarm chats [WORDS]                the user's existing chats with each member, to seat a member in one
@@ -322,12 +324,16 @@ async function halt(name: string): Promise<boolean> {
   store.clearQueue(name);
   const pid = store.runnerPid(name);
   if (pid === null) return false;
-  // negative pid = the runner's whole process group: the engine and whatever its tools started.
-  // false = nothing left in the group
-  const signal = (sig: NodeJS.Signals | 0) => { try { return process.kill(-pid, sig); } catch { return false; } };
-  signal('SIGTERM');  // the runner records the turn as stopped and exits
-  for (let i = 0; i < 20 && signal(0); i++) await sleep(100);
-  signal('SIGKILL');  // anything that ignored the TERM, so nothing keeps editing the tree
+  store.requestStop(name, pid);
+  // Signal the runner alone. Group TERM can interrupt a shell's child and wake the shell
+  // to run its next command before we get to KILL. Let the runner record the stop first.
+  try { process.kill(pid, 'SIGTERM'); } catch { /* the runner already exited */ }
+  const limit = Date.now() + 2000;
+  while (Date.now() < limit && store.ownsLock(name, pid)) {
+    try { process.kill(pid, 0); } catch { break; }
+    await sleep(25);
+  }
+  terminateGroup(pid);
   return true;
 }
 
@@ -346,6 +352,7 @@ async function rm(args: string[]): Promise<void> {
 
 const commands: Record<string, (args: string[]) => unknown> = {
   run, ask, chats, wait, list, log, stop, rm,
+  project: async (args) => (await import('./projects/cli.ts')).main(args),
   _work: (args) => work(args[0]!),  // the detached runner, started by run
   help: () => console.log(HELP),
 };

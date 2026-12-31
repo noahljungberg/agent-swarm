@@ -1,0 +1,6 @@
+interface:
+  display_name: "Swarm Projects"
+  short_description: "Reuse project specialists or run independent research"
+  default_prompt: "Use $swarm-projects to check who owns each area of this project and preview a follow-up to the right specialist."
+policy:
+  allow_implicit_invocation: true

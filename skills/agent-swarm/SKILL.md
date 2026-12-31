@@ -21,14 +21,17 @@ Trigger phrases:
 
 This is generic. Do not assume StohnTrade unless the user explicitly names that project.
 
+## Project and research work
+
+For Claude Projects, portable memory, account handoff or cross-provider research, use the **swarm-projects** skill and `swarm-project help`. For ongoing work, check `swarm-project chats ID` and reuse the responsible specialist with `swarm-project chat ID NAME -- TASK`. A project has four slots by default. Use fresh workers for explicitly independent ideas or blind comparisons. The commands below manage separate repository coding workers.
+
 ## Core model
 
 You are the orchestrator, the senior developer. Workers are **persistent
 employees**: each has a name and a saved conversation. You hire one by giving it
 its first task, and every later task to the same name continues that
-conversation, so it remembers what it built and why. The cardinal sin of
-orchestration is hiring a fresh agent for work an existing employee already has
-context on.
+conversation, so it remembers what it built and why. Reuse a worker for an
+ongoing implementation when its previous decisions are useful.
 
 A worker is not a running process. Between tasks nothing is alive; the engine's
 saved session carries the context, so workers survive reboots.

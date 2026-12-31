@@ -1,7 +1,7 @@
 {
   "name": "agent-swarm",
-  "version": "0.6.0",
-  "description": "Orchestration skills: hand tasks to persistent Codex/Claude worker agents and review their work (agent-swarm), or send one prompt unchanged to Claude Fable, GPT Astra and Gemini Neon and read every answer (council).",
+  "version": "0.9.0",
+  "description": "Keep named Claude, Codex, Antigravity and Grok specialists in your existing project. Save memory locally and run independent comparisons or measured relays.",
   "author": {
     "name": "Noah Ljungberg",
     "url": "https://github.com/noahljungberg"
@@ -9,5 +9,16 @@
   "homepage": "https://github.com/noahljungberg/agent-swarm",
   "repository": "https://github.com/noahljungberg/agent-swarm",
   "license": "MIT",
-  "keywords": ["orchestration", "agents", "council", "codex", "claude", "gemini"]
+  "keywords": [
+    "orchestration",
+    "agents",
+    "council",
+    "codex",
+    "claude",
+    "gemini",
+    "grok",
+    "projects",
+    "research",
+    "mcp"
+  ]
 }
