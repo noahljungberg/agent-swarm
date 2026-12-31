@@ -15,8 +15,9 @@ import {
 } from './home.ts';
 import { type FileBody, localInfo } from './fleet.ts';
 import { workerRequest } from './compute.ts';
-import { Project, atomic, key, safePath, uid, writerID } from './storage.ts';
-import { readInputs, seconds } from './runs.ts';
+import { responsibility } from './chats.ts';
+import { Project, atomic, key, redact, safePath, uid, writerID } from './storage.ts';
+import { cleanText, readInputs, seconds } from './runs.ts';
 import { cached, fallback } from './mirror.ts';
 import { type Packet, exchange, request, Unreachable } from './transport.ts';
 import type { catalog } from './mcp.ts';
@@ -135,7 +136,21 @@ export async function remoteMcp(d: Destination, p: Project, writer: string | und
   });
   const proxy: ReturnType<typeof catalog> = {
     tools,
-    call: (name, args) => request(d.host, { ...packet, identity, name, args }, 90000),
+    call: async (name, args) => {
+      let redacted = false;
+      if (args && typeof args === 'object' && !Array.isArray(args)) {
+        if ('task' in args && typeof args.task === 'string') cleanText(args.task);
+        if ('owns' in args && typeof args.owns === 'string') responsibility(args.owns);
+        if ('text' in args && typeof args.text === 'string') {
+          const text = redact(args.text);
+          redacted = text !== args.text;
+          args = { ...args, text };
+        }
+      }
+      const result = await request<Record<string, unknown>>(d.host, { ...packet, identity, name, args }, 90000);
+      if (name === 'project_note' && redacted) result.redacted = true;
+      return result;
+    },
   };
   const { serve } = await import('./mcp.ts');
   return serve(p, writer, providers, proxy);
@@ -156,6 +171,8 @@ export async function forward(
   const wait = launch && flags.wait;
   if (launch) flags.request ??= uid();
   const files = readInputs(flags.input as string[] | undefined);
+  if (typeof flags.owns === 'string') responsibility(flags.owns);
+  if (typeof flags.check === 'string') flags.check = redact(flags.check);
   delete flags.input;
   delete flags.wait;
   const argv = [op, ...pos];
@@ -164,7 +181,15 @@ export async function forward(
     else if (typeof value === 'string') argv.push('--' + name + '=' + value);
     else if (Array.isArray(value)) for (const item of value) argv.push('--' + name + '=' + item);
   }
-  if (bodyOps.has(op)) argv.push('--', body(op === 'handoff'));
+  let redacted = false;
+  if (bodyOps.has(op)) {
+    const raw = body(op === 'handoff');
+    let text = raw;
+    if (launches.has(op)) cleanText(raw);
+    else text = redact(raw);
+    redacted = op === 'note' && text !== raw;
+    argv.push('--', text);
+  }
   const envelope = { op: 'command', project: p.name, target: d.machine };
   const send = (packet: Packet, timeout: number) => request<Record<string, unknown>>(d.host, packet, timeout);
   const time = () =>
@@ -210,6 +235,7 @@ export async function forward(
     }
     return view;
   }
+  if (redacted) result.redacted = true;
   if (!launch) return result;
   const id = result.id;
   if (typeof id !== 'string' || !/^[rw]-[a-f0-9]{16}$/.test(id))

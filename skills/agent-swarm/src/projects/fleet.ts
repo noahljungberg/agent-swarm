@@ -334,7 +334,8 @@ async function submit(p: Project, run: Run, placement: Placement, prompt: string
   } finally {
     if (control.cancelled() || Date.now() >= control.deadline) {
       try {
-        await send(p, placement.host, packet(p, run, placement, 'cancel'), 4000);
+        const reply = await send<RemoteResult>(p, placement.host, packet(p, run, placement, 'cancel'), 4000);
+        if (reply.id !== run.id || reply.status !== 'cancelled') run.deliveryUncertain = true;
       } catch {
         run.deliveryUncertain = true;
       }

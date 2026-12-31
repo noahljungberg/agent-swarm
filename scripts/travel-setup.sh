@@ -56,12 +56,16 @@ else
   read -r -p 'Approved writer, such as team@1 (blank for the default local@1) ' writer
   move=(home "$id" --move "$host")
   if [[ -n "$writer" ]]; then move+=(--writer "$writer"); fi
-  swarm-project "${move[@]}" --preview
+  preview="$(swarm-project "${move[@]}" --preview)"
+  printf '%s\n' "$preview"
+  checksum_field='"checksum"[[:space:]]*:[[:space:]]*"([a-f0-9]{64})"'
+  [[ "$preview" =~ $checksum_field ]] || { echo 'Missing preview checksum. No notebook moved.' >&2; exit 1; }
+  checksum="${BASH_REMATCH[1]}"
   echo "Moving includes saved transcripts, notes and results on the list. Native chats stay on their original device."
   echo "The old notebook will be read-only. Check external jobs and permissions first."
   read -r -p "Type the notebook ID again to approve moving that data to $host (blank cancels) " approved
   if [[ "$approved" != "$id" ]]; then echo 'No notebook moved.'; exit 0; fi
-  swarm-project "${move[@]}"
+  swarm-project "${move[@]}" --checksum "$checksum"
   if confirm "Prefer this computer for independent tasks while it is available?"; then
     route=(machines "$id")
     if [[ -n "$writer" ]]; then route+=(--writer "$writer"); fi

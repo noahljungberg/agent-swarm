@@ -30,7 +30,7 @@ function capacity(n: number) {
   if (!Number.isSafeInteger(n) || n < 1 || n > 64) throw Error('Use a chat limit between 1 and 64.');
   return n;
 }
-function responsibility(text: string) {
+export function responsibility(text: string) {
   if (
     typeof text !== 'string' ||
     !text.trim() ||

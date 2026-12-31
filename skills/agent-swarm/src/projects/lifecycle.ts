@@ -3,6 +3,7 @@ import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { terminateGroup } from '../process-group.ts';
 import { activity, compact, type Board, type Changes } from './notes.ts';
 import { check, type Control } from './providers.ts';
 import { Project, atomic, authorize, digest, json, key, processAlive, readText, redact, stamp } from './storage.ts';
@@ -21,6 +22,7 @@ export interface Activity {
   requestHash?: string;
   reused?: boolean;
   publish?: string;
+  deliveryUncertain?: boolean;
   ended?: string;
   error?: string;
 }
@@ -29,6 +31,7 @@ interface Runner {
   writer: string;
   pid?: number;
   providerPid?: number;
+  providerStart?: string;
   parent?: string;
   chat?: string;
   after?: string;
@@ -52,7 +55,10 @@ export function reservation<T extends Activity>(
   context: unknown
 ) {
   if (request === undefined) return;
-  const id = prefix + '-' + digest(json([p.name, writer, key(request, 'request ID')])).slice(0, 16);
+  const suffix = '-' + digest(json([p.name, writer, key(request, 'request ID')])).slice(0, 16);
+  const id = prefix + suffix;
+  const other = (prefix === 'w' ? 'r' : 'w') + suffix;
+  if (p.read(record(other))) throw Error('Request ID already used for ' + other + '.');
   const requestHash = digest(json(context));
   if (!p.read(record(id))) return { id, requestHash };
   const prior = activityOf<T>(p, id);
@@ -63,10 +69,18 @@ export function reservation<T extends Activity>(
 const marker = (p: Project, id: string) => join(p.live, 'active', key(id) + '.json');
 const cancelled = (p: Project, id: string) => join(p.live, 'cancel', key(id));
 const getRunner = (p: Project, id: string): Runner => JSON.parse(readText(marker(p, id)));
-const running = (r: Runner) =>
-  r.pid
-    ? processAlive(r.pid) || (!!r.providerPid && processAlive(r.providerPid))
-    : Date.now() - Date.parse(r.created) < 30_000;
+function providerStart(pid: number) {
+  const info = spawnSync('ps', ['-p', String(pid), '-o', 'pgid=', '-o', 'lstart='], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, LC_ALL: 'C', TZ: 'UTC' },
+    timeout: 1000,
+  });
+  if (info.status !== 0) return;
+  const group = /^(\d+)\s+(.+)$/.exec(info.stdout.trim());
+  if (group && Number(group[1]) === pid) return group[2];
+}
+const runnerAlive = (r: Runner) => r.pid ? processAlive(r.pid) : Date.now() - Date.parse(r.created) < 30_000;
+const running = (r: Runner) => runnerAlive(r) || (!!r.providerPid && processAlive(r.providerPid));
 function clear(p: Project, id: string) {
   for (const f of [marker(p, id), cancelled(p, id)]) if (existsSync(f)) unlinkSync(f);
 }
@@ -196,12 +210,12 @@ export function controls(p: Project, run: Activity): Control {
     started: (pid: number) => {
       const r = getRunner(p, run.id);
       if (r.pid !== process.pid) throw Error('Worker ownership changed.');
-      atomic(marker(p, run.id), json({ ...r, providerPid: pid }));
+      atomic(marker(p, run.id), json({ ...r, providerPid: pid, providerStart: providerStart(pid) }));
     },
   };
 }
 function settlePublication(p: Project, run: Activity, changes: Changes) {
-  if (!run.publish) return;
+  if (!run.publish || run.deliveryUncertain || run.status === 'interrupted') return;
   const board = p.get<Board>('board.json'),
     entry = board[run.publish];
   if (!entry || entry.state !== 'claimed' || entry.by !== run.id) return;
@@ -233,24 +247,26 @@ export function finish(p: Project, run: Activity, changes: Changes = {}, onSucce
     return run;
   });
 }
+function interrupt(p: Project, id: string) {
+  if (p.read(record(id))) {
+    const run = activityOf(p, id);
+    if (run.status === 'running') {
+      run.status = 'interrupted';
+      run.ended = stamp();
+      run.error = 'Local runner exited without saving a final result. No automatic retry.';
+      const changes: Changes = { [record(id)]: json(run) };
+      activity(p, changes, id + ' interrupted');
+      p.save(changes, 'Reconcile interrupted run');
+    }
+  }
+  clear(p, id);
+}
 export function reconcile(p: Project, writer?: string) {
   return p.transaction(writer, () => {
     const interrupted: string[] = [];
     for (const r of active(p)) {
       if (r.state !== 'interrupted') continue;
-      if (p.read(record(r.id))) {
-        const run = activityOf(p, r.id);
-        if (run.status === 'running') {
-          run.status = 'interrupted';
-          run.ended = stamp();
-          run.error = 'Local runner exited without saving a final result. No automatic retry.';
-          const changes: Changes = { [record(r.id)]: json(run) };
-          settlePublication(p, run, changes);
-          activity(p, changes, r.id + ' interrupted');
-          p.save(changes, 'Reconcile interrupted run');
-        }
-      }
-      clear(p, r.id);
+      interrupt(p, r.id);
       interrupted.push(r.id);
     }
     return { interrupted, active: active(p) };
@@ -261,6 +277,17 @@ export function stop(p: Project, writer: string | undefined, id: string) {
     const run = activityOf(p, id);
     if (run.status !== 'running') return { id, status: run.status };
     if (!existsSync(marker(p, id))) throw Error('No local worker for this ID.');
+    const r = getRunner(p, id);
+    if (r.id !== id || r.writer !== run.writer) throw Error('Worker ownership changed.');
+    if (!runnerAlive(r)) {
+      if (r.providerPid && processAlive(r.providerPid)) {
+        if (!r.providerStart || providerStart(r.providerPid) !== r.providerStart)
+          throw Error('Runner exited. Could not verify the provider process group. No signal sent.');
+        terminateGroup(r.providerPid);
+      }
+      interrupt(p, id);
+      return { id, status: 'interrupted' };
+    }
     atomic(cancelled(p, id), stamp());
     return { id, status: 'cancelling' };
   });

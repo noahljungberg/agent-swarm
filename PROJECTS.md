@@ -4,9 +4,9 @@ Keep using the Claude Project you already have. Its local thread can send work t
 
 ## Keep working when the laptop sleeps
 
-[Set up the home machine](TRAVEL.md) for phone access through Claude Projects and Remote Control. Run `bash scripts/travel-setup.sh homebox` from this checkout. Nothing moves until you select a notebook and review its contents. Keep named specialists on the always-on machine. Choose the machines for independent work with `machines ID --prefer ...`. Check `catchup ID` when you return.
+[Set up the home machine](TRAVEL.md) for phone access through Claude Projects and Remote Control. Run `bash scripts/travel-setup.sh HOST` from this checkout with your SSH alias in place of `HOST`. Nothing moves until you select a notebook and review its contents. Keep named specialists on the always-on machine. Choose the machines for independent work with `machines ID --prefer ...`. Check `catchup ID` when you return.
 
-A connected client sends its normal commands and scoped MCP calls to the home over SSH. Use `--request` with a stable task ID when launching from an unreliable connection. A retry of the same request returns the original run ID. The optional Syncthing folder receives notes and results in one direction. SSH can refresh the offline copy too.
+A connected client sends its normal commands and scoped MCP calls to the home over SSH. Use `--request` with a stable task ID when launching from an unreliable connection. A retry with the same arguments returns the original run ID. Workers and research batches share request keys for each notebook and writer. The client checks tasks and selected files for common credentials and redacts notes before sending them, including previews. The optional Syncthing folder receives notes and results in one direction. SSH can refresh the offline copy too.
 
 ## Start from Claude Desktop
 
@@ -18,7 +18,7 @@ Once you have reviewed the match, a second message enables recording.
 
 > Run `swarm-project connect example --follow`. Record the approved goal and instructions. Check what is missing from local history. Keep decisions, jobs and handoff notes up to date. Ask for cloud-only memory files if you cannot see them.
 
-`connect` reads the local Claude Code session ID. It creates or reuses the requested notebook and captures the current thread. `--follow` installs labeled Claude Code hooks for linked projects in the current Claude settings. Start a new local thread if needed to load changed settings. With the new plugin's bundled hooks, omit `--follow`. Without hooks, run `capture` at milestones. No capture is active for an unlinked project.
+`connect` reads the local Claude Code session ID. It creates or reuses the requested notebook and captures the current thread. Add `--follow` to enable automatic capture for this notebook, even with the plugin. This also installs capture hooks in the current Claude settings. Start a new local thread if needed to load them. Older notebooks have no record of that choice. Run `connect example --follow` again to continue automatic capture, or use `capture` at milestones.
 
 For ongoing work, tell the coordinator something like this.
 
@@ -88,11 +88,11 @@ swarm-project run example --engine claude --mode shared -- 'Review the published
 swarm-project run example --mode continue --from w-ID -- 'Expand the second point.'
 ```
 
-Replace `w-ID` and `r-ID` with IDs returned by the tool. A launch is detached unless `--wait` is present. `wait` returns exit status 124 at its own timeout. The worker keeps running until its separate time limit, cancellation or completion. `runs`, `status`, `stop` and `reconcile` cover ongoing, cancelled or interrupted work. An interrupted or failed native turn cannot be assumed safe to replay. Relay a previous success into a new conversation instead. Unnamed conversation directories live under the system temporary directory and can expire. A named specialist keeps its workspace under the project runtime folder.
+Replace `w-ID` and `r-ID` with IDs returned by the tool. A launch is detached unless `--wait` is present. `wait` returns exit status 124 at its own timeout. The worker keeps running until its separate time limit, cancellation or completion. `runs`, `status`, `stop` and `reconcile` cover ongoing, cancelled or interrupted work. If the runner dies, `stop` can end a detached provider only when its process group and start time still match. If verification fails, check the process manually. An interrupted or failed native turn cannot be assumed safe to replay. Relay a previous success into a new conversation instead. Unnamed conversation directories live under the system temporary directory and can expire. A named specialist keeps its workspace under the project runtime folder.
 
 Use `--input FILE` repeatedly to send selected UTF-8 files by value. For Claude, Codex and Antigravity, `--tools files` also stages them under `inputs/` in a private directory. Use `--collect relative/path` to save each requested UTF-8 output. Inspect `show example w-ID --artifact relative/path`. A relay with `--artifact relative/path` passes only that artifact from the previous worker. Web search is opt-in via `--tools web` on Claude or Codex. Grok uses text mode. Use the existing `agent-swarm run --worktree` flow for ongoing work in a full code checkout.
 
-`--publish TASK` claims a board item and publishes a successful answer. A failed worker releases it. Fresh workers still see only their own inputs. Without publication, results stay out of subsequent shared prompts. A coordinator can also claim, publish or release manually.
+`--publish TASK` claims a board item and publishes a successful answer. A confirmed failure or cancellation releases the claim. An interrupted worker or a run with `deliveryUncertain` keeps it. After checking the result and any external jobs, use `publish example TASK --by W -- RESULT` or `release example TASK --by W` with the original worker ID. Fresh workers still see only their own inputs. Without publication, results stay out of subsequent shared prompts. A coordinator can also claim, publish or release manually.
 
 ```sh
 swarm-project claim example review --by reviewer -- 'Check the conversion rate.'
@@ -178,9 +178,9 @@ swarm-project capture example --assets
 swarm-project legacy example /path/to/old-handoff --preview
 ```
 
-To let several Claude Projects share one notebook, for example one per account, run `swarm-project link example chan_ID` once for each extra project. Automatic capture then saves chats from all of them, each in its own archive. `messages`, `threads` and `files` show the first project unless you pass `--channel chan_ID`. A handoff drops the extra links.
+To let several Claude Projects share one notebook, for example one per account, run `swarm-project link example chan_ID` once for each extra project. Each channel can belong to only one notebook. If the notebook has `--follow` enabled, automatic capture saves each linked project in its own archive. `messages`, `threads` and `files` show the first project unless you pass `--channel chan_ID`. Accepting a handoff drops the extra links and turns off automatic capture.
 
-The importer checks local Claude Code project markers, relay messages, posts, edits, thread reads, checklists and approved native tool results. It ignores ordinary shell logs and model reasoning. `--assets` explicitly copies available local file bodies from matching tool-result directories. Binary files are stored as supplied. The coverage report lists missing thread reads, non-full pages, further pages, failed calls and referenced versus stored files. This is an observed archive. A later cloud deletion may not be visible locally. Native transcript formats can change.
+The importer checks local Claude Code project markers, relay messages, posts, edits, thread reads, checklists and approved native tool results. It ignores ordinary shell logs and model reasoning. A summary cannot replace an archived full message. Hooks look for a verified project marker in the first 64 KiB of a transcript. Use manual `capture` if the marker appears later. `--assets` explicitly copies available local file bodies from matching tool-result directories. Binary files are stored as supplied. The coverage report lists missing thread reads, non-full pages, further pages, failed calls and referenced versus stored files. This is an observed archive. A later cloud deletion may not be visible locally. Native transcript formats can change.
 
 Ask the local thread to use its available Claude Project tools to read the project chat and needed threads with full bodies, follow cursors and open selected files. Then repeat `capture --rescan`. `legacy` consumes the earlier `project_handoff.py` folders and coordinator notes. Without `--assets` it selects the known top-level Markdown documents. They stay in `legacy/` until reviewed.
 
@@ -201,7 +201,7 @@ Importing a reviewed folder updates the shared index and, when supplied, instruc
 
 1. Confirm the destination is allowed to receive the data. Record running jobs, verification steps, open questions and next actions. Capture the latest approved state. Stop or wait for local workers. `reconcile` records dead runners without restarting them.
 2. Run `swarm-project handoff example --to personal --preview`, then `swarm-project handoff example --to personal -- 'Check run17 before scheduling new work.'`. Save the returned frozen revision, prompt and accept command. While frozen, the tool rejects local writes and new launches.
-3. Pause the old native coordinator, stop its separate local threads as appropriate, and check **Continue threads automatically when usage limits reset**. The freeze controls only this tool. It cannot pause independent Claude threads, a scheduler or remote GPU jobs. Switch through your normal authorized account controls. Use the same owner labels as your existing `cswap desktop` workflow if helpful. This tool neither runs `cswap` nor copies logins.
+3. Pause the old native coordinator, stop its separate local threads as appropriate, and check **Continue threads automatically when usage limits reset**. The freeze controls only this tool. It cannot pause independent Claude threads, a scheduler or remote GPU jobs. Switch through your normal authorized account controls.
 4. In a new authorized Claude Project on the same Mac, open a local thread and send the generated prompt. Review `CHECKPOINT.md`, verify jobs and compare the full frozen revision. On approval use `swarm-project accept example --owner personal --at REV --channel auto`. Outside Claude omit the channel. The new writer is `personal@2` in this example. Pass `--writer personal@2` on subsequent writes or set `SWARM_WRITER` for that coordinator.
 5. To undo a pending transfer, use the generated `cancel` command. To return later, repeat the handoff in the other direction. The generation increases even when a label is reused. Old native worker conversations cannot resume across this fence.
 
@@ -218,7 +218,7 @@ swarm-project import restored /new/packet --checksum SHA256 --owner personal --p
 swarm-project import restored /new/packet --checksum SHA256 --owner personal
 ```
 
-Brief includes goals, instructions, the memory index, decisions, handoff notes, board and jobs. Full also includes specialist responsibilities, the project chat limit, archived worker inputs, answers, linked memory notes, observed conversations, files and experiments. Review the list with `--preview`. Transfer the checksum separately. Import verifies the manifest and file hashes into a new ID with no external commands, provider configuration, Git internals or live runner state. This is an independent snapshot of the selected files. It does not include earlier Git revisions, synchronize writers across devices or constitute an authenticated transfer.
+Brief includes goals, instructions, the memory index, decisions, handoff notes, board and jobs. Full also includes specialist responsibilities, the project chat limit, archived worker inputs, answers, linked memory notes, observed conversations, files and experiments. The exported conversation index omits native session IDs. Review the list with `--preview`. Transfer the checksum separately. Import verifies the manifest and file hashes into a new ID with no external commands, provider configuration, Git internals or live runner state. This is an independent snapshot of the selected files. It does not include earlier Git revisions, synchronize writers across devices or constitute an authenticated transfer.
 
 ## Other agents and MCP
 

@@ -119,18 +119,10 @@ export function locked<T>(path: string, action: () => T): T {
         try {
           const prev = readFileSync(path, 'utf8');
           if (!processAlive(Number(prev))) {
-            // Serialize reclamation so two observers of a dead PID cannot unlink a successor.
-            const tomb = path + '.reap-' + Number(prev);
-            try {
-              linkSync(own, tomb);
-              try {
-                if (readFileSync(path, 'utf8') === prev) unlinkSync(path);
-              } finally {
-                unlinkSync(tomb);
-              }
-            } catch (error) {
-              if (!['EEXIST', 'ENOENT'].includes((error as NodeJS.ErrnoException).code!)) throw error;
-            }
+            // A reaper can die too. Give its lock the same recovery as the writer's.
+            locked(path + '.reap-' + Number(prev), () => {
+              if (readFileSync(path, 'utf8') === prev) unlinkSync(path);
+            });
           }
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -157,6 +149,7 @@ export type ProjectMeta = {
   owner: string;
   generation: number;
   channel?: string;
+  follow?: boolean;
   linked?: string[]; // more Claude Projects writing to the same notebook
   homeImport?: string;
   transfer?: { target: string; created: string; source: string };
@@ -262,6 +255,19 @@ export class Project {
   lock<T>(fn: () => T) {
     return locked(join(this.live, 'lock'), fn);
   }
+  checkChannel(id: string) {
+    channel(id);
+    const other = projects().find((n) => n !== this.name && channels(new Project(n).meta()).includes(id));
+    if (other) throw Error('This Claude Project already belongs to ' + other + '. Use that project ID.');
+  }
+  // A notebook's own lock cannot exclude a concurrent claim from another notebook.
+  withChannels<T>(ids: string[], fn: () => T) {
+    if (!ids.length) return fn();
+    return locked(join(runtime, 'channels.lock'), () => {
+      for (const id of ids) this.checkChannel(id);
+      return fn();
+    });
+  }
   // Recover an interrupted file batch before readers see it. Only paths in the local journal are touched.
   recover() {
     const journal = join(this.live, 'writing.json');
@@ -323,9 +329,8 @@ export class Project {
     transfer?: Pick<ProjectMeta, 'linked' | 'generation' | 'homeImport'>
   ) {
     key(owner, 'owner');
-    if (source) channel(source);
     if (!title.trim() || title.length > 220 || /[\r\n]/.test(title)) throw Error('Use a short, single-line title.');
-    return this.lock(() => {
+    const create = () => {
       this.assertLocal();
       if (existsSync(this.dir)) throw Error('Project already exists. Choose a new ID.');
       folder(this.dir);
@@ -358,7 +363,8 @@ export class Project {
         'Create project'
       );
       return { ...meta, path: realpathSync(this.dir), writer: writerID(meta), revision: this.head };
-    });
+    };
+    return this.lock(() => this.withChannels(source ? [source, ...(transfer?.linked ?? [])] : [], create));
   }
 }
 

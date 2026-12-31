@@ -11,13 +11,16 @@ node -e 'const [major,minor]=process.versions.node.split(".").map(Number); if(ma
 link_skill_or_cli() {
   local target="$1" destination="$2"
   if [[ -L "$destination" ]]; then
-    local old
+    local old manifest relative="${target#"$REPO"/}"
     old="$(readlink "$destination")"
     [[ "$old" == "$target" ]] && return
-    case "$old" in
-      */agent-swarm/*|*/skills/agent-swarm|*/skills/swarm-projects|*/skills/council) ;;
-      *) echo "Keeping unrelated symlink $destination" >&2; return ;;
-    esac
+    [[ "$old" == /* ]] || old="$(dirname "$destination")/$old"
+    manifest="${old%/"$relative"}/.claude-plugin/plugin.json"
+    if [[ "$old" != */"$relative" || ! -f "$manifest" ]] ||
+      ! node -e 'if (JSON.parse(require("fs").readFileSync(process.argv[1])).name !== "agent-swarm") process.exit(1)' "$manifest" 2>/dev/null; then
+      echo "Keeping unrelated symlink $destination" >&2
+      return
+    fi
     unlink "$destination"
   elif [[ -e "$destination" ]]; then
     echo "Keeping existing file or directory $destination" >&2

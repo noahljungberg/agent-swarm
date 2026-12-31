@@ -49,6 +49,25 @@ const empty = (): Index => ({
   files: [],
   count: 0,
 });
+export function portableIndex(data: Buffer) {
+  const index = JSON.parse(data.toString()) as Index;
+  for (const id of index.sessions) {
+    const label = 'archived-' + digest(id).slice(0, 16);
+    if (Object.hasOwn(index.checklists, id)) {
+      index.checklists[label] = index.checklists[id]!;
+      delete index.checklists[id];
+    }
+    // A thread read without a thread ID uses the local session as its page key.
+    const page = index.pages['thread:' + id];
+    if (page) {
+      page.key = 'thread:' + label;
+      index.pages[page.key] = page;
+      delete index.pages['thread:' + id];
+    }
+  }
+  index.sessions = [];
+  return Buffer.from(json(index));
+}
 const claudeDir = () => resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
 const desktopDir = () =>
   resolve(
@@ -97,17 +116,12 @@ export function localSession(session?: string) {
   return found[0]!;
 }
 function verifiedChannel(file: string) {
-  const c = scanLog(file, undefined, 1024 * 1024).channel ?? scanLog(file).channel;
+  const c = findChannel(file);
   if (!c) throw Error('This session has no verified local Claude Project marker yet.');
   return channel(c);
 }
 export function currentChannel() {
   return verifiedChannel(localSession(process.env.CLAUDE_CODE_SESSION_ID));
-}
-export function unclaimed(p: Project, source: string) {
-  const other = projects().filter((n) => n !== p.name && channels(new Project(n).meta()).includes(source));
-  if (other.length)
-    throw Error('This Claude Project already belongs to ' + other.join(', ') + '. Use that project ID.');
 }
 export function connect(
   p: Project,
@@ -115,7 +129,7 @@ export function connect(
 ) {
   const file = localSession(process.env.CLAUDE_CODE_SESSION_ID),
     source = verifiedChannel(file);
-  unclaimed(p, source);
+  p.checkChannel(source);
   const existing = existsSync(p.dir);
   if (existing) {
     const m = p.meta();
@@ -144,17 +158,23 @@ export function connect(
   const writer = created?.writer ?? opts.writer;
   const checkpoint = capture(p, { writer, transcript: file });
   const hooks = opts.follow ? setupHooks('install') : setupHooks('status');
+  if (opts.follow)
+    p.transaction(writer, (meta) => {
+      if (meta.follow) return;
+      meta.follow = true;
+      p.save({ 'project.json': json(meta) }, 'Follow linked Claude Projects');
+      checkpoint.revision = p.head;
+    });
   return { id: p.name, created: !!created, writer: writerID(p.meta()), path: p.dir, checkpoint, hooks };
 }
 export function link(p: Project, writer: string | undefined, id: string) {
   return p.transaction(writer, (meta) => {
-    channel(id);
-    unclaimed(p, id);
-    if (!channels(meta).includes(id)) {
+    p.withChannels([id], () => {
+      if (channels(meta).includes(id)) return;
       if (meta.channel) meta.linked = [...(meta.linked ?? []), id];
       else meta.channel = id;
       p.save({ 'project.json': json(meta) }, 'Link Claude Project');
-    }
+    });
     return { channel: meta.channel, linked: meta.linked, revision: p.head };
   });
 }
@@ -164,13 +184,14 @@ function applyMessage(messages: Map<string, Message>, m: Message) {
     messages.set(m.id, m);
     return;
   }
+  if (m.summary && !old.summary) return;
   // An old citation of an edited message must never undo the edit.
   if (old.via === 'edit_message' && (m.via === 'cited' || m.via === 'message' || old.observed >= m.observed)) return;
-  if (old.observed > m.observed && m.via !== 'edit_message') return;
+  if (old.observed > m.observed && m.via !== 'edit_message' && !(old.summary && !m.summary)) return;
   if (m.via === 'edit_message') {
     if (old.via === 'edit_message' && old.observed > m.observed) return;
-    messages.set(m.id, { ...old, body: m.body, via: m.via, observed: m.observed });
-  } else if (old.body !== m.body || m.files?.length || (m.thread && !old.thread)) {
+    messages.set(m.id, { ...old, body: m.body, via: m.via, observed: m.observed, summary: undefined });
+  } else if (old.summary !== m.summary || old.body !== m.body || m.files?.length || (m.thread && !old.thread)) {
     if (m.via === 'cited' && old.body.length >= m.body.length) return;
     messages.set(m.id, {
       ...m,
@@ -298,7 +319,9 @@ export function capture(p: Project, opts: CaptureOptions = {}) {
   if (!sources.length) throw Error('Bind a Claude Project ID first with link. Use sources to see local threads.');
   if (opts.transcript) {
     const found = findChannel(opts.transcript);
-    return checkpoint(p, sources.find((s) => s === found) ?? sources[0]!, [opts.transcript], opts);
+    if (!found || !sources.includes(found))
+      throw Error('Transcript does not match the linked Claude Project. Nothing imported.');
+    return checkpoint(p, found, [opts.transcript], opts);
   }
   const local = localSources();
   const [first, ...rest] = sources
@@ -389,21 +412,21 @@ export function hook(event: Record<string, unknown>) {
     !inside(realpathSync(claudeDir()), realpathSync(path))
   )
     return;
-  const enrolled = projects()
-    .map((n) => new Project(n))
-    .filter((p) => {
-      const m = p.meta();
-      return m.channel && !m.transfer && !existsSync(join(p.live, 'home.json'));
-    });
+  const enrolled = projects().flatMap((name) => {
+    const p = new Project(name);
+    const meta = p.meta();
+    return meta.follow === true && meta.channel && !meta.transfer && !existsSync(join(p.live, 'home.json'))
+      ? [{ p, meta }]
+      : [];
+  });
   if (!enrolled.length) return;
-  const ch = findChannel(path);
+  const ch = findChannel(path, 64 * 1024);
   if (!ch) return;
-  const live = enrolled.filter((p) => channels(p.meta()).includes(ch));
+  const live = enrolled.filter(({ meta }) => channels(meta).includes(ch));
   if (live.length !== 1) return;
-  const p = live[0]!,
-    meta = p.meta();
+  const { p, meta } = live[0]!;
   try {
-    capture(p, { writer: writerID(meta), transcript: path });
+    checkpoint(p, ch, [path], { writer: writerID(meta) });
   } catch (err) {
     atomic(join(p.live, 'capture-error.json'), json({ at: stamp(), error: redact((err as Error).message) }));
   }

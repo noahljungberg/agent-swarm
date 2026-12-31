@@ -1,4 +1,4 @@
-import { home, cli, state } from './project-testkit.ts';
+import { home, cli, state, invoke } from './project-testkit.ts';
 import { test } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -93,6 +93,21 @@ test('interrupted local multi-file saves recover once', () => {
   assert.equal(existsSync(join(p.live, 'writing.json')), false);
   assert.equal(history(p).length, 2);
 });
+test('a dead stale-lock reaper does not block the next writer', () => {
+  const p = new Project('reap');
+  p.init('Lock recovery');
+  const lock = join(p.live, 'lock');
+  writeFileSync(lock, '2147483646');
+  writeFileSync(lock + '.reap-2147483646', '2147483645');
+  const child = spawnSync(process.execPath, [cli, 'note', p.name, 'goal', '--', 'resumed'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+  });
+  assert.equal(child.status, 0, child.error?.message || child.stderr);
+  assert.match(p.read('PROJECT.md'), /resumed/);
+  assert.ok(!existsSync(lock) && !existsSync(lock + '.reap-2147483646'));
+});
 test('claim contention has exactly one winner across processes', async () => {
   const p = new Project('race');
   p.init('Concurrent');
@@ -115,6 +130,19 @@ test('claim contention has exactly one winner across processes', async () => {
   board(p, undefined, 'publish', 'same', 'outsider', 'the result');
   assert.equal(status(p).board[0]?.result, 'the result');
   assert.throws(() => board(p, undefined, 'claim', 'same', 'other', 'task'), /published/);
+});
+test('init and accept reject a channel already linked to another notebook', () => {
+  invoke(['init', 'linked', '--channel', 'chan_first']);
+  invoke(['link', 'linked', 'chan_extra']);
+  assert.match(invoke(['init', 'duplicate', '--channel', 'chan_extra'], '', 1).error, /already belongs/);
+  assert.ok(!existsSync(new Project('duplicate').dir));
+  const p = new Project('frozen');
+  p.init('Frozen');
+  const { revision } = handoff(p, undefined, 'next');
+  const args = ['accept', p.name, '--owner', 'next', '--at', revision!, '--channel', 'chan_first'];
+  assert.match(invoke(args, '', 1).error, /already belongs/);
+  assert.equal(p.head, revision);
+  assert.ok(p.meta().transfer);
 });
 test('freeze, accept, cancel, and round trip advance generations without modifying external jobs', async () => {
   const p = new Project('handoff');
@@ -148,9 +176,25 @@ test('freeze, accept, cancel, and round trip advance generations without modifyi
   assert.throws(() => note(p, 'work@1', 'goal', 'late'), /writer/);
   note(p, 'work@4', 'goal', 'accepted');
 });
+test('import treats run.json outside a run directory as ordinary data', () => {
+  const p = new Project('data');
+  p.init('Data');
+  const files = {
+    'workers/w-0123456789abcdef/artifacts/run.json': 'opaque output',
+    'workers/w-0123456789abcdef/staged/inputs/run.json': '{"status":"running"}',
+    'experiments/r-0123456789abcdef/inputs/run.json': '{}',
+    'legacy/0123456789abcdef/files/run.json': 'archived file',
+  };
+  p.transaction(undefined, () => p.save(files, 'Save data'));
+  const dir = join(home, 'data-copy');
+  const { checksum } = exportProject(p, dir, 'full');
+  const copy = new Project('data-copy');
+  importProject(copy, dir, checksum, 'local');
+  for (const [path, body] of Object.entries(files)) assert.equal(copy.read(path), body);
+});
 test('brief vs full exports have auditable scope, pinned checksums and no provider session state', async () => {
   const p = new Project('export');
-  p.init('Portable', 'local', 'chan_original');
+  p.init('Portable', 'local', 'chan_portable');
   note(p, undefined, 'memory', 'approved fact');
   const w = await start(p, { task: 'worker material', engine: 'claude' }, true);
   const a = join(home, 'brief'),

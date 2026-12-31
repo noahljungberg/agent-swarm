@@ -1,11 +1,15 @@
 import { home, invoke, calls, state } from './project-testkit.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const { Project, digest } = await import('../src/projects/storage.ts');
 const { start, enqueue, work, preview, show, answer, memoryRequest, promote } = await import('../src/projects/runs.ts');
-const { waitFor, stop, active, activityOf, reconcile } = await import('../src/projects/lifecycle.ts');
+const { waitFor, stop, active, activityOf, claimRunner, controls, finish, reconcile } = await import(
+  '../src/projects/lifecycle.ts'
+);
 const { handoff, transfer } = await import('../src/projects/handoff.ts');
 const { board, note } = await import('../src/projects/notes.ts');
 const { decode } = await import('../src/projects/providers.ts');
@@ -13,8 +17,8 @@ const p = new Project('workers');
 p.init('PROJECT-NEVER-SHOW');
 const first = note(p, undefined, 'memory', 'ORIGINAL MEMORY');
 note(p, undefined, 'memory', 'HIDDEN MEMORY', true);
-board(p, undefined, 'claim', 'draft', 'ann', 'design a thing');
-board(p, undefined, 'publish', 'draft', 'ann', 'PUBLISHED ONLY');
+board(p, undefined, 'claim', 'draft', 'author', 'design a thing');
+board(p, undefined, 'publish', 'draft', 'author', 'PUBLISHED ONLY');
 
 test('fresh dispatch receives just the task, an empty new workspace and no parent env', async () => {
   const text = 'Return a different answer.';
@@ -185,6 +189,56 @@ test('stopping a provider also closes a tool holding its pipes without waking th
   assert.equal((await waitFor(q, r.id, 10)).status, 'cancelled');
   await new Promise((resolve) => setTimeout(resolve, 1550));
   assert.equal(existsSync(join(home, 'test-helper-unexpected')), false);
+});
+test('stop checks the orphaned provider group and its start time before killing it', async () => {
+  const q = new Project('orphan');
+  q.init('Orphan');
+  const run = enqueue(q, { engine: 'slow', task: 'wait' });
+  claimRunner(q, run.id);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: 'ignore' });
+  const exit = once(child, 'exit');
+  const ps = join(home, 'bin/ps');
+  const marker = join(q.live, 'active', run.id + '.json');
+  const identify = (start: string) =>
+    writeFileSync(ps, '#!/bin/sh\necho "' + child.pid + ' ' + start + '"\n', { mode: 0o700 });
+  try {
+    identify('Thu Jan  1 00:00:00 2026');
+    controls(q, run).started!(child.pid!);
+    const saved = JSON.parse(readFileSync(marker, 'utf8'));
+    writeFileSync(marker, JSON.stringify({ ...saved, pid: 2147483646 }));
+    identify('Fri Jan  2 00:00:00 2026');
+    assert.throws(() => stop(q, undefined, run.id), /verify.*provider/i);
+    assert.equal(child.signalCode, null);
+    identify('Thu Jan  1 00:00:00 2026');
+    assert.equal(stop(q, undefined, run.id).status, 'interrupted');
+    assert.deepEqual(await exit, [null, 'SIGKILL']);
+    assert.deepEqual(active(q), []);
+  } finally {
+    rmSync(ps, { force: true });
+    child.kill('SIGKILL');
+    await exit;
+  }
+});
+test('interrupted and unconfirmed workers keep publication claims until review', () => {
+  const q = new Project('reserved');
+  q.init('Reserved');
+  for (const publish of ['interrupted', 'unconfirmed']) {
+    const opts = { engine: 'one', task: 'check', publish };
+    const run = enqueue(q, opts);
+    if (publish === 'interrupted') {
+      const marker = join(q.live, 'active', run.id + '.json');
+      const saved = JSON.parse(readFileSync(marker, 'utf8'));
+      writeFileSync(marker, JSON.stringify({ ...saved, pid: 2147483646 }));
+      reconcile(q);
+    } else {
+      claimRunner(q, run.id);
+      run.status = 'failed';
+      run.deliveryUncertain = true;
+      finish(q, run);
+    }
+    assert.throws(() => enqueue(q, opts), /claimed/);
+    assert.equal(board(q, undefined, 'release', publish, run.id, '').state, 'released');
+  }
 });
 test('abandoned workers are recorded as interrupted without rerunning them', () => {
   const q = new Project('interrupted');

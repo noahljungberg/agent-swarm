@@ -25,8 +25,8 @@ Also available as agent-swarm project. Results are JSON. P = project ID, W = wor
 Use --writer OWNER@GENERATION on writes after handoff or with a named owner.
 
   check HOST | on HOST COMMAND...                         Use an existing SSH alias or check local
-  home P [--use HOST | --move HOST | --cancel] [--preview]  Connect to an existing home or explicitly move a quiet notebook
-  machines P [--prefer mac,local,backupbox] [--specialists local] [--check]
+  home P [--use HOST | --move HOST [--checksum SHA256] | --cancel] [--preview]  Connect to a home or move a quiet notebook
+  machines P [--prefer CLIENT,local,BACKUP] [--specialists local] [--check]
   catchup P [--offline] | mirror P [enable|disable] | sync P | receipt P W [--accept]
   offer P --engines codex,claude --budget N              Offer this laptop for independent text turns over SSH
   pair P [--preview] [--disconnect]                      Syncthing one-way copies of an enabled mirror
@@ -70,7 +70,7 @@ With --preview no worker starts. Unnamed runs default to fresh. No command switc
 const runFlags =
   'engine mode from input tools collect publish artifact at model effort timeout preview wait owns include restart recover on retry-safe request';
 const specs: Record<string, string> = {
-  home: 'move use preview cancel',
+  home: 'move use preview cancel checksum',
   catchup: 'offline',
   mirror: '',
   machines: 'prefer specialists check',
@@ -258,7 +258,14 @@ export async function executeCommand(
   const at = flag('at'),
     dry = yes('preview');
   if (op === 'home')
-    return home(p, { move: flag('move'), use: flag('use'), cancel: yes('cancel'), preview: dry, writer });
+    return home(p, {
+      move: flag('move'),
+      use: flag('use'),
+      cancel: yes('cancel'),
+      checksum: flag('checksum'),
+      preview: dry,
+      writer,
+    });
   if (op === 'sync') return syncCopy(p, requireReady(p));
   if (op === 'offer')
     return (await import('./offer.ts')).offer(p, requireReady(p), writer, need('engines'), num('budget') ?? 0);

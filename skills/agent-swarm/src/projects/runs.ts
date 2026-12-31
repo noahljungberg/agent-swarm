@@ -62,7 +62,6 @@ export interface Run extends Activity, Engine {
   retrySafe?: boolean;
   routing?: Step[];
   remoteDigest?: string;
-  deliveryUncertain?: boolean;
   chatRoot?: string;
   included?: string;
   recoveredAfter?: string;

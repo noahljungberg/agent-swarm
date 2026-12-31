@@ -16,7 +16,7 @@ const { Project, digest } = await import('../src/projects/storage.ts');
 const { localSources, currentChannel, link, capture, hook } = await import('../src/projects/capture.ts');
 const { scanLog, findChannel, toolFile } = await import('../src/projects/claude-log.ts');
 const { archive } = await import('../src/projects/view.ts');
-const { handoff, transfer } = await import('../src/projects/handoff.ts');
+const { exportProject, handoff, importProject, transfer } = await import('../src/projects/handoff.ts');
 const { setupHooks } = await import('../src/projects/hooks.ts');
 const cfg = join(home, '.claude'),
   root = join(cfg, 'projects', '-local');
@@ -109,7 +109,7 @@ const transcriptBody =
   }) +
   request('chat', 'read_project_chat', { full_bodies: true }) +
   response('chat', {
-    messages: [{ id: 'm2', author_name: 'Chris', body: 'password=confidential' }],
+    messages: [{ id: 'm2', author_name: 'user', body: 'password=confidential' }],
     has_more: true,
     cursor: 'next_page',
   }) +
@@ -132,6 +132,14 @@ const transcriptBody =
   request('check', 'update_progress_checklist', { text: '[x] Reviewed' }) +
   response('check', {});
 const p = new Project('capture');
+function connectHere(...flags: string[]) {
+  process.env.CLAUDE_CODE_SESSION_ID = sid;
+  try {
+    return invoke(['connect', p.name, ...flags]);
+  } finally {
+    delete process.env.CLAUDE_CODE_SESSION_ID;
+  }
+}
 beforeEach(() => {
   writeFileSync(transcript, transcriptBody);
   assert.ok(p.dir.startsWith(home + '/') && p.live.startsWith(home + '/'));
@@ -158,7 +166,7 @@ test('two Claude Projects share one notebook without mixing their archives', () 
     entry('user', `<relay><project id="chan_second"/><cited id="${id}">From the second</cited></relay>`);
   writeFileSync(other, say('s1'));
   assert.throws(() => capture(p, { transcript: other }), /does not match/);
-  capture(p);
+  connectHere('--follow');
   const before = p.read('conversations/chan_live/index.json');
   assert.deepEqual(link(p, undefined, 'chan_second').linked, ['chan_second']);
   assert.equal(link(p, undefined, 'chan_second').revision, p.head);
@@ -174,6 +182,7 @@ test('two Claude Projects share one notebook without mixing their archives', () 
   const frozen = handoff(p, undefined, 'next');
   transfer(p, frozen.revision!, { owner: 'next', channel: 'chan_third' });
   assert.equal(p.meta().linked, undefined);
+  assert.ok(!p.meta().follow);
   rmSync(other);
 });
 test('preview and repeat capture are idempotent and only include approved traffic', () => {
@@ -207,6 +216,20 @@ test('preview and repeat capture are idempotent and only include approved traffi
   assert.equal(archive(p, 'messages', { query: 'edited' }).total, 1);
   assert.equal(archive(p, 'files', { limit: 1 }).next, 1);
   assert.equal(archive(p, 'threads', {}).total, 2);
+});
+test('summary reads never replace a full message or an edit', () => {
+  const read = (full: boolean, body: string) =>
+    request('page', 'read_thread', { thread_id: 'a', full_bodies: full }) +
+    response('page', { messages: [{ id: 'm3', body }, ...(full ? [] : [{ id: 'm4', body: 'excerpt' }])] });
+  appendFileSync(transcript, read(true, 'complete report'));
+  capture(p);
+  appendFileSync(transcript, read(false, 'summary longer than the original'));
+  capture(p);
+  assert.equal(archive(p, 'messages', { query: 'complete report' }).total, 1);
+  assert.equal(archive(p, 'messages', { query: 'Edited' }).total, 1);
+  appendFileSync(transcript, read(true, 'revised'));
+  capture(p);
+  assert.equal(archive(p, 'messages', { query: 'revised' }).total, 1);
 });
 test('incremental importer retains pending tool calls, partial lines and later edits', () => {
   appendFileSync(transcript, request('partial', 'post_message', { text: 'new note' }));
@@ -255,8 +278,23 @@ test('large native read_thread result stored by tool name is recognized without 
   );
   assert.equal(capture(p).added, 0);
 });
+test('full snapshots omit native session IDs from the conversation index', () => {
+  appendFileSync(transcript, request('page', 'read_thread') + response('page', { messages: [] }));
+  capture(p);
+  const path = 'conversations/chan_live/index.json';
+  const dir = join(home, 'portable-index');
+  const preview = exportProject(p, dir, 'full', true);
+  const snapshot = exportProject(p, dir, 'full');
+  assert.equal(snapshot.checksum, preview.checksum);
+  const copy = new Project('portable-index');
+  importProject(copy, dir, snapshot.checksum, 'local');
+  assert.ok(p.read(path).includes(sid));
+  assert.ok(!copy.read(path).includes(sid));
+  assert.deepEqual(copy.get<any>(path).sessions, []);
+  assert.match(copy.read(path), /Reviewed/);
+  assert.equal(archive(copy, 'messages', { channel: 'chan_live' }).total, 6);
+});
 test('long histories page, append, export, and read older revisions across segment boundaries', async () => {
-  const { exportProject, importProject } = await import('../src/projects/handoff.ts');
   const extra = (id: string) =>
     entry(
       'user',
@@ -315,7 +353,32 @@ test('file references outside the precise session, symlinks, oversized and hard-
   writeFileSync(mixed, first.replace('chan_live', 'chan_wrong'));
   assert.throws(() => capture(p, { transcript: mixed }), /does not match/);
 });
+test('hooks require follow and a verified project marker near the start', () => {
+  const event = { hook_event_name: 'SessionEnd', transcript_path: transcript, session_id: sid };
+  connectHere();
+  const before = p.head;
+  appendFileSync(transcript, entry('user', '<relay><project id="chan_live"/><note>later</note></relay>'));
+  hook(event);
+  assert.equal(p.head, before);
+  connectHere('--follow');
+  const followed = p.head;
+  for (const body of [
+    first.replace('"projectsSession":true', '"projectsSession":false'),
+    entry('user', 'Quoted: <relay><project id="chan_live"/><note>quote</note></relay>'),
+    first.replace('"projectsSession":true', '"projectsSession":true,"sessionId":"unrelated"'),
+    entry('user', 'x'.repeat(2 * 1024 * 1024)) + first.replace('A &amp; B', 'deep marker'),
+  ]) {
+    writeFileSync(transcript, body);
+    hook(event);
+    assert.equal(p.head, followed);
+    assert.ok(!existsSync(join(p.live, 'capture-error.json')));
+  }
+  writeFileSync(transcript, first.replace('A &amp; B', 'visible'));
+  hook(event);
+  assert.equal(archive(p, 'messages', { query: 'visible' }).total, 1);
+});
 test('hooks checkpoint enrolled local sessions only and honor frozen projects', () => {
+  connectHere('--follow');
   const e = { hook_event_name: 'Stop', transcript_path: transcript, session_id: sid };
   const rev = p.head;
   appendFileSync(transcript, entry('user', '<relay><project id="chan_live"/><note>Hook note</note></relay>'));

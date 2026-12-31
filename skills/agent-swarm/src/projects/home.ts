@@ -23,7 +23,6 @@ import {
   uid,
   writerID,
 } from './storage.ts';
-import { unclaimed } from './capture.ts';
 import { exportProject, importProject, permitted, quiet } from './handoff.ts';
 import { type Packet, alias, machine, request } from './transport.ts';
 import { inspectMachine } from './fleet.ts';
@@ -187,7 +186,6 @@ export function receive(p: Project, input: Packet) {
     const linked = t.linked?.map(channel);
     if (linked && (!src || new Set([src, ...linked]).size !== 1 + linked.length))
       throw Error('Invalid linked project list.');
-    if (src) for (const id of [src, ...(linked ?? [])]) unclaimed(p, id);
     // Materialize into an isolated store on this filesystem. Publish the entire Git snapshot atomically.
     const temp = mkdtempSync(join(folder(join(HOME, 'incoming')), 'move-'));
     try {
@@ -214,7 +212,7 @@ export function receive(p: Project, input: Packet) {
         p.assertLocal();
         if (existsSync(p.dir)) throw Error('Destination project appeared during transfer.');
         folder(root);
-        renameSync(staging.dir, p.dir);
+        p.withChannels(src ? [src, ...(linked ?? [])] : [], () => renameSync(staging.dir, p.dir));
       });
       return { accepted: true, info: description(p) };
     } finally {
@@ -251,9 +249,13 @@ function compare(p: Project, b: Binding) {
 }
 export async function home(
   p: Project,
-  o: { move?: string; use?: string; cancel?: boolean; preview?: boolean; writer?: string }
+  o: { move?: string; use?: string; cancel?: boolean; preview?: boolean; checksum?: string; writer?: string }
 ) {
   const current = binding(p);
+  if (o.checksum !== undefined) {
+    if (!o.move || o.preview || !hash(o.checksum)) throw Error('Use --checksum SHA256 with --move after preview.');
+    if (current && current.checksum !== o.checksum) throw Error('Move checksum mismatch.');
+  }
   if ([o.move, o.use, o.cancel].filter((v) => v !== undefined && v !== false).length > 1)
     throw Error('Choose one home action.');
   if (o.cancel) {
@@ -309,6 +311,8 @@ export async function home(
         notice:
           'The full snapshot includes saved context, captured messages, selected files and results. The source becomes read-only. Native sessions, credentials, hooks, Git history and machine settings remain here.',
       };
+    if (o.checksum && out.checksum !== o.checksum)
+      throw Error('Notebook changed since the preview. Review the new snapshot before moving.');
     if (out.bytes > 80 * 1024 * 1024)
       throw Error('Project exceeds the 80 MiB move limit. Use a reviewed manual snapshot.');
     if (current && out.checksum !== current.checksum) throw Error('Source no longer matches the pending move.');

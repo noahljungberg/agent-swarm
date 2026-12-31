@@ -20,6 +20,7 @@ export type Message = {
   body: string;
   thread?: string;
   via: string;
+  summary?: boolean;
   observed: string;
   files?: string[];
 };
@@ -71,9 +72,11 @@ function message(d: Delta, m: Message) {
   if (!idOf(m.id) || (!m.body.trim() && !m.files?.length)) return;
   d.messages.push({ ...m, author: redact(m.author), body: redact(m.body.trim()) });
 }
+const relayChannel = (input: string) =>
+  /^\s*<(?:relay|wake)(?:\s[^>]*)?>\s*<project(?:\s[^>]*)?\sid="(chan_[\w-]{1,120})"[^>]*>/.exec(input)?.[1];
 function relay(d: Delta, input: string, at: string, uuid: string) {
-  if (!/<(?:relay|wake)(?:\s|>)/.test(input)) return;
-  const project = /<project\s[^>]*\bid="(chan_[\w-]+)"/.exec(input)?.[1];
+  if (!/^\s*<(?:relay|wake)(?:\s|>)/.test(input)) return;
+  const project = relayChannel(input);
   if (project) {
     if (d.channel && d.channel !== project)
       throw Error('More than one Claude Project in a transcript. No data imported.');
@@ -221,6 +224,7 @@ function result(d: Delta, call: Call, raw: string, transcript: string, toolId: s
         body: text(m.body),
         thread: idOf(m.thread_id || obj.thread_id || args.thread_id),
         via: op,
+        summary: (op !== 'read_messages_by_id' && args.full_bodies !== true) || undefined,
         files,
       });
     }
@@ -265,12 +269,16 @@ function result(d: Delta, call: Call, raw: string, transcript: string, toolId: s
   }
 }
 
-function consume(d: Delta, row: Obj, path: string) {
+function consume(d: Delta, row: Obj, path: string, probe: boolean) {
   // A pasted relay in an ordinary Claude chat is never proof of project membership.
   if (row.projectsSession !== true || (row.type !== 'assistant' && row.type !== 'user')) return;
-  if (row.sessionId && row.sessionId !== d.session) return;
+  if (row.sessionId !== undefined && row.sessionId !== d.session) return;
   const at = text(row.timestamp),
     content = row.message?.content;
+  if (probe) {
+    if (row.type === 'user') d.channel = relayChannel(text(content));
+    return;
+  }
   if (row.type === 'user') relay(d, text(content), at, idOf(row.uuid) || digest(text(content)).slice(0, 20));
   if (!Array.isArray(content)) return;
   for (const block of content) {
@@ -305,7 +313,7 @@ function anchor(fd: number, offset: number) {
   return digest(Buffer.concat([start.subarray(0, a), last.subarray(0, b)]));
 }
 
-export function scanLog(input: string, previous?: Cursor, fileBytes?: number): Delta {
+export function scanLog(input: string, previous?: Cursor, probeBytes?: number): Delta {
   const path = realpathSync(input),
     s = lstatSync(path);
   if (!s.isFile() || s.nlink !== 1 || !path.endsWith('.jsonl')) throw Error('Expected a local .jsonl transcript.');
@@ -327,7 +335,7 @@ export function scanLog(input: string, previous?: Cursor, fileBytes?: number): D
     warnings: [],
     cursor,
   };
-  const end = Math.min(fileBytes ?? s.size, s.size);
+  const end = Math.min(probeBytes ?? s.size, s.size);
   const fd = openSync(path, 'r');
   try {
     if (cursor.offset && cursor.anchor !== anchor(fd, cursor.offset)) {
@@ -338,7 +346,7 @@ export function scanLog(input: string, previous?: Cursor, fileBytes?: number): D
     }
     let pos = cursor.offset,
       carry: Buffer = Buffer.alloc(0);
-    const buf = Buffer.allocUnsafe(1024 * 1024);
+    const buf = Buffer.allocUnsafe(Math.min(end, 1024 * 1024));
     while (pos < end) {
       const size = readSync(fd, buf, 0, Math.min(end - pos, buf.length), pos);
       if (!size) break;
@@ -349,6 +357,7 @@ export function scanLog(input: string, previous?: Cursor, fileBytes?: number): D
       while ((eol = chunk.indexOf(10, start)) !== -1) {
         const row = chunk.subarray(start, eol);
         start = eol + 1;
+        if (probeBytes !== undefined && !row.includes('<project')) continue;
         if (
           !row.includes('__hearthbot__') &&
           !row.includes('<relay') &&
@@ -363,13 +372,14 @@ export function scanLog(input: string, previous?: Cursor, fileBytes?: number): D
           d.warnings.push('Invalid transcript row');
           continue;
         }
-        consume(d, parsed, path);
+        consume(d, parsed, path, probeBytes !== undefined);
+        if (probeBytes !== undefined && d.channel) return d;
       }
       carry = chunk.subarray(start);
       if (carry.length > 64 * 1024 * 1024) throw Error('Transcript entry larger than 64 MiB.');
       cursor.offset = pos - carry.length; // leave a partial line for the next checkpoint
     }
-    cursor.anchor = anchor(fd, cursor.offset);
+    if (probeBytes === undefined) cursor.anchor = anchor(fd, cursor.offset);
   } finally {
     closeSync(fd);
   }
@@ -377,22 +387,6 @@ export function scanLog(input: string, previous?: Cursor, fileBytes?: number): D
   return d;
 }
 
-export function findChannel(file: string) {
-  const f = openSync(file, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(1024 * 1024);
-    let at = 0,
-      tail = '';
-    for (;;) {
-      const n = readSync(f, buf, 0, buf.length, at);
-      if (!n) return;
-      const body = tail + buf.subarray(0, n).toString();
-      const id = /<project\s[^>\n]*?\bid=\\?"(chan_[a-zA-Z0-9_-]+)/.exec(body)?.[1];
-      if (id) return id;
-      at += n;
-      tail = body.slice(-512);
-    }
-  } finally {
-    closeSync(f);
-  }
+export function findChannel(file: string, limit = Infinity) {
+  return scanLog(file, undefined, limit).channel;
 }

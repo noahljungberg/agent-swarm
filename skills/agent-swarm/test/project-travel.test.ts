@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import type { Run } from '../src/projects/runs.ts';
 
 const { Project } = await import('../src/projects/storage.ts');
 const { binding, receive } = await import('../src/projects/home.ts');
@@ -14,6 +15,8 @@ const { note } = await import('../src/projects/notes.ts');
 const { catalog } = await import('../src/projects/mcp.ts');
 const { machines, receipt } = await import('../src/projects/fleet.ts');
 const { start } = await import('../src/projects/runs.ts');
+const { activityOf } = await import('../src/projects/lifecycle.ts');
+const { workerRequest } = await import('../src/projects/compute.ts');
 
 const host = (name: string) => join(home, 'computers', name);
 const file = (name: string, key: string) => join(host(name), key);
@@ -37,8 +40,20 @@ const dir=path.join(root,'computers',alias);
 const env={...process.env,HOME:dir,AGENT_SWARM_HOME:path.join(dir,'.agent-swarm'),TMPDIR:path.join(dir,'tmp')};
 if(offering)process.exit(require('node:child_process').spawnSync(process.execPath,[${JSON.stringify(cli)},'_offer'],{env,cwd:dir,stdio:'inherit'}).status??255);
 const input=fs.readFileSync(0,'utf8'), packet=JSON.parse(input);
+if(input.includes('sensitive-fixture'))fs.writeFileSync(path.join(dir,'unredacted'),'');
 fs.appendFileSync(path.join(dir,'requests'),JSON.stringify({op:packet.op,argv:packet.argv?.[0],id:packet.id})+'\\n');
 if(fs.existsSync(path.join(dir,'offline')))process.exit(255);
+const cancel=path.join(dir,'cancel-reply');
+if(fs.existsSync(cancel)&&['submit','cancel'].includes(packet.op)){
+  if(packet.op==='submit'){
+    const flags=path.join(root,'.agent-swarm','project-runtime',packet.project,'cancel');
+    fs.mkdirSync(flags,{recursive:true});
+    fs.writeFileSync(path.join(flags,packet.id),'stop');
+  }
+  const status=packet.op==='submit'?'queued':fs.readFileSync(cancel,'utf8');
+  console.log(JSON.stringify({protocol:packet.protocol,machine:packet.target,ok:true,value:{id:packet.id,status}}));
+  process.exit(0);
+}
 const lose=path.join(dir,'lose-'+packet.op);
 if(fs.existsSync(path.join(dir,'reject-'+packet.op)))process.exit(255);
 const child=require('node:child_process').spawnSync(process.execPath,[${JSON.stringify(cli)},'_wire'],{
@@ -64,6 +79,52 @@ function project(id: string) {
   p.init('Title ' + id);
   return p;
 }
+
+test('remote tasks and notes are checked before SSH, including previews', () => {
+  const id = 'filtered';
+  invoke(['on', 'base', 'init', id]);
+  invoke(['home', id, '--use', 'base']);
+  const secret = 'password=sensitive-fixture';
+  const before = requests('base').length;
+  for (const args of [
+    ['run', id, '--engine', 'claude'],
+    ['chat', id, 'review', '--engine', 'claude', '--preview'],
+    ['research', id, '--engines', 'claude', '--preview'],
+  ])
+    assert.match(invoke(args, secret, 1).error, /credential/);
+  assert.match(invoke(['chat', id, 'review', '--owns', secret, '--preview', '--', 'safe'], '', 1).error, /credential/);
+  assert.equal(requests('base').length, before);
+  assert.equal(invoke(['note', id, 'memory', '--', secret]).redacted, true);
+  assert.match(invoke(['read', id, 'memory']).body, /\[redacted\]/);
+  const job = invoke(['job', id, 'test', 'unknown', '--check', secret, '--', secret]);
+  assert.match(job.check, /\[redacted\]/);
+  assert.match(invoke(['handoff', id, '--to', 'next', '--preview', '--', secret]).packet, /\[redacted\]/);
+  const mcp = spawnSync(process.execPath, [cli, 'mcp', id, '--writer', 'local@1', '--allow-engines', 'claude'], {
+    encoding: 'utf8',
+    input: [
+      { method: 'initialize' },
+      { method: 'tools/call', params: { name: 'worker_start', arguments: { task: secret, engine: 'claude', preview: true } } },
+      { method: 'tools/call', params: { name: 'project_note', arguments: { kind: 'memory', text: secret } } },
+    ].map((msg, id) => JSON.stringify({ jsonrpc: '2.0', id, ...msg }) + '\n').join(''),
+    timeout: 15000,
+  });
+  assert.equal(mcp.status, 0, mcp.stderr);
+  assert.match(mcp.stdout, /credential/);
+  assert.match(mcp.stdout, /redacted/);
+  assert.ok(!existsSync(file('base', 'unredacted')));
+});
+
+test('a move refuses changes since the reviewed checksum before sending data', () => {
+  const p = project('reviewed');
+  const args = ['home', p.name, '--move', 'base'];
+  const preview = invoke([...args, '--preview']);
+  note(p, undefined, 'goal', 'not in the preview');
+  assert.match(invoke([...args, '--checksum', preview.checksum], '', 1).error, /changed since|checksum mismatch/i);
+  assert.equal(binding(p), undefined);
+  assert.ok(!existsSync(file('base', '.agent-swarm/projects/' + p.name)));
+  const reviewed = invoke([...args, '--preview']);
+  assert.equal(invoke([...args, '--checksum', reviewed.checksum]).phase, 'ready');
+});
 
 test('probe, automatic preflight fallback, explicit machine policy, and no prompt on the sleeping laptop', () => {
   project('route');
@@ -301,6 +362,38 @@ test('mirror excludes raw prompts, staged files, live metadata and transcript ar
   assert.throws(() => applyReplica(dir, p.name, corrupt), /Unsafe/);
   mirror(p, undefined, 'disable');
   assert.throws(() => pack(p, {}), /Enable/);
+});
+
+test('a remote cancellation refuses a late submission and checks the final receipt', async () => {
+  const ticket = { project: 'late', id: 'w-0123456789abcdef', group: 'b'.repeat(64) };
+  await workerRequest({ ...ticket, op: 'cancel' });
+  const submit = {
+    ...ticket,
+    op: 'submit',
+    engine: 'claude',
+    tools: 'none',
+    disposable: true,
+    recover: false,
+    prompt: 'too late',
+    files: [],
+    collect: [],
+    until: Date.now() + 30000,
+  };
+  await assert.rejects(workerRequest(submit), /cancelled/);
+  assert.ok(!calls().some((c) => c.prompt === submit.prompt));
+  const p = project('cancelled');
+  machines(p, undefined, 'spare');
+  const reply = file('spare', 'cancel-reply');
+  try {
+    for (const status of ['missing', 'succeeded', 'cancelling', 'cancelled']) {
+      writeFileSync(reply, status);
+      const run = await start(p, { engine: 'claude', task: 'cancel me' }, true);
+      assert.equal(run.status, 'cancelled');
+      assert.equal(!!activityOf<Run>(p, run.id).deliveryUncertain, status !== 'cancelled');
+    }
+  } finally {
+    rmSync(reply, { force: true });
+  }
 });
 
 test('a late answer can be explicitly accepted and continued without replay; only opt-in text calls fail over after dispatch', async () => {

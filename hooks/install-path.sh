@@ -10,10 +10,8 @@ link_swarm_cli() {
     local current
     current="$(readlink "$dst")"
     [[ "$src" == "$current" ]] && return 0
-    case "$current" in
-      */plugins/cache/*/agent-swarm/*/skills/agent-swarm/src/*) unlink "$dst" ;;
-      *) [[ -e "$dst" ]] && return 0; unlink "$dst" ;;
-    esac
+    [[ "$current" =~ /plugins/cache/[^/]+/agent-swarm/[^/]+/skills/agent-swarm/src/"$1"$ ]] || return 0
+    unlink "$dst"
   elif [[ -e "$dst" ]]; then
     return 0
   fi

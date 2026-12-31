@@ -1,6 +1,6 @@
 {
   "name": "agent-swarm",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Keep named Claude, Codex, Antigravity and Grok specialists in your existing project. Save memory locally and run independent comparisons or measured relays.",
   "author": {
     "name": "Noah Ljungberg",

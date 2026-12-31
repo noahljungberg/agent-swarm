@@ -28,12 +28,17 @@ if [[ -z "$node_path" ]]; then
   esac
   echo "Fetching Node v24.24.0 for $arch into the private project tools directory."
   if [[ -e "$base/node-v24.24.0" ]]; then echo 'The private runtime is unavailable. Install Node 22.18+ and retry.' >&2; exit 1; fi
-  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 "https://nodejs.org/dist/v24.24.0/node-v24.24.0-$arch.tar.gz" -o node.tar.gz
-  if command -v sha256sum >/dev/null; then actual="$(sha256sum node.tar.gz)"; else actual="$(shasum -a 256 node.tar.gz)"; fi
-  [[ "${actual%% *}" == "$sum" ]] || { echo 'Private Node download did not match the published checksum.' >&2; exit 1; }
-  tar -xzf node.tar.gz "node-v24.24.0-$arch/bin/node"
-  node_ok "$PWD/node-v24.24.0-$arch/bin/node" || { echo 'Install a compatible Node 22.18+ runtime first.' >&2; exit 1; }
-  mv "node-v24.24.0-$arch" "$base/node-v24.24.0"
+  (
+    temp="$(mktemp -d "$base/node.XXXXXXXX")"
+    trap 'rm -rf "$temp"' EXIT
+    cd "$temp"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 "https://nodejs.org/dist/v24.24.0/node-v24.24.0-$arch.tar.gz" -o node.tar.gz
+    if command -v sha256sum >/dev/null; then actual="$(sha256sum node.tar.gz)"; else actual="$(shasum -a 256 node.tar.gz)"; fi
+    [[ "${actual%% *}" == "$sum" ]] || { echo 'Private Node download did not match the published checksum.' >&2; exit 1; }
+    tar -xzf node.tar.gz "node-v24.24.0-$arch/bin/node"
+    node_ok "$PWD/node-v24.24.0-$arch/bin/node" || { echo 'Install a compatible Node 22.18+ runtime first.' >&2; exit 1; }
+    mv "node-v24.24.0-$arch" "$base/node-v24.24.0"
+  )
   node_path="$base/node-v24.24.0/bin/node"
 fi
 node_dir="$(dirname "$node_path")"
@@ -65,7 +70,7 @@ if [[ "$role" == home ]]; then
     cp examples/Travel-CLAUDE.md "$entry/CLAUDE.md"
   fi
 fi
-release="$(mktemp -d "$base/releases/0.9.0.XXXXXXXX")"
+release="$(mktemp -d "$base/releases/0.9.1.XXXXXXXX")"
 cp -R LICENSE scripts skills examples "$release/"
 wrapper() {
   local name="$1" target="$2"

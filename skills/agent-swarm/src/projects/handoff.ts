@@ -1,7 +1,7 @@
 // Account labels are human-readable coordination fences. No provider logins are read, switched or copied.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { coverage } from './capture.ts';
+import { coverage, portableIndex } from './capture.ts';
 import { detachImportedChats, roster } from './chats.ts';
 import { active, listRuns } from './lifecycle.ts';
 import { activity, type Board, type Changes, compact, type Jobs, recent, shared } from './notes.ts';
@@ -148,6 +148,7 @@ export function transfer(
       meta.owner = meta.transfer.target;
       meta.channel = opts.channel ? channel(opts.channel) : undefined;
       delete meta.linked;
+      delete meta.follow;
     }
     meta.generation++;
     delete meta.transfer;
@@ -157,7 +158,9 @@ export function transfer(
       changes,
       (opts.cancel ? 'Cancelled handoff. ' : 'Accepted handoff. ') + 'Current writer ' + writerID(meta)
     );
-    p.save(changes, opts.cancel ? 'Cancel handoff' : 'Accept handoff');
+    p.withChannels(opts.channel ? [opts.channel] : [], () =>
+      p.save(changes, opts.cancel ? 'Cancel handoff' : 'Accept handoff')
+    );
     return {
       writer: writerID(meta),
       channel: meta.channel,
@@ -203,6 +206,10 @@ function readBytes(path: string) {
     throw Error('Expected regular files up to 64 MiB apiece.');
   return readFileSync(path);
 }
+function snapshotBytes(p: Project, path: string) {
+  const data = readBytes(safePath(p.dir, path));
+  return /^conversations\/chan_[\w-]+\/index\.json$/.test(path) ? portableIndex(data) : data;
+}
 // A snapshot contains data files only. It never brings along .git, hooks, CLI configuration or live session IDs.
 export function exportProject(p: Project, destination: string, scope: string = 'brief', preview = false) {
   if (!['brief', 'full'].includes(scope)) throw Error('Choose scope brief or full.');
@@ -223,7 +230,7 @@ export function exportProject(p: Project, destination: string, scope: string = '
     const files: Entry[] = [];
     let bytes = 0;
     for (const f of names) {
-      const data = readBytes(safePath(p.dir, f));
+      const data = snapshotBytes(p, f);
       bytes += data.length;
       if (bytes > limit || files.length >= 20000) throw Error('Snapshot limit exceeded. Use a brief export.');
       files.push({ path: f, size: data.length, sha256: digest(data) });
@@ -234,7 +241,7 @@ export function exportProject(p: Project, destination: string, scope: string = '
     if (!preview) {
       mkdirSync(dir, { mode: 0o700 });
       for (const entry of files) {
-        const data = readBytes(safePath(p.dir, entry.path));
+        const data = snapshotBytes(p, entry.path);
         if (digest(data) !== entry.sha256) throw Error('Export source changed. Discard the unfinished copy.');
         atomic(safePath(dir, 'data/' + entry.path), data);
       }
@@ -279,7 +286,7 @@ export function importProject(
     if (digest(data) !== entry.sha256 || data.length !== entry.size)
       throw Error('Snapshot contents changed. Check ' + path);
     if ((total += data.length) > limit) throw Error('Snapshot too large.');
-    if (path.endsWith('/run.json')) {
+    if (/^(?:workers\/w|experiments\/r)-[a-f0-9]{16}\/run\.json$/.test(path)) {
       const record = JSON.parse(data.toString());
       if (
         record.id !== path.split('/')[1] ||

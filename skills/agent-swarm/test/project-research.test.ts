@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const { Project } = await import('../src/projects/storage.ts');
-const { answer, start } = await import('../src/projects/runs.ts');
+const { answer, enqueue, start } = await import('../src/projects/runs.ts');
 const { activityOf, active, stop, waitFor } = await import('../src/projects/lifecycle.ts');
 const { startResearch, researchPlan, research } = await import('../src/projects/research.ts');
 const { note } = await import('../src/projects/notes.ts');
@@ -13,6 +13,19 @@ const p = new Project('rounds');
 p.init('Rounds');
 note(p, undefined, 'memory', 'Private architecture advice.');
 const basic = { task: 'Maximize', engines: ['one', 'two'], rounds: 2, grader: 'number' };
+test('one request key cannot reserve both a worker and a research batch', () => {
+  const q = new Project('requests');
+  q.init('Requests');
+  const run = (request: string) => enqueue(q, { request, engine: 'one', task: basic.task });
+  const batch = (request: string) => researchPlan(q, { ...basic, request });
+  const first = run('first');
+  assert.throws(() => batch('first'), /Request ID already used/);
+  assert.equal(run('first').id, first.id);
+  const second = batch('second');
+  assert.throws(() => run('second'), /Request ID already used/);
+  assert.equal(batch('second').id, second.id);
+  assert.equal(active(q).length, 2);
+});
 test('fresh and relay slots never inherit the project, peer answers or earlier coordinator conversations', async () => {
   const input = join(home, 'material.txt');
   writeFileSync(input, 'Data for researchers only.');

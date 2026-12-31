@@ -63,7 +63,7 @@ export function setupHooks(action: string) {
     return {
       settings,
       installed,
-      scope: 'Only linked local Claude Project transcripts. No file bodies unless requested manually with --assets.',
+      scope: 'Only linked local Claude Projects in notebooks connected with --follow. No file bodies unless requested manually with --assets.',
       restart: action !== 'status',
     };
   }

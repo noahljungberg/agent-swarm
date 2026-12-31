@@ -10,7 +10,7 @@ import { reserve, route } from './chats.ts';
 import type { Changes } from './notes.ts';
 import { engines, validateEngine, type Engine } from './providers.ts';
 import { type Run } from './runs.ts';
-import { Project, digest, json, key, locked, redact, safePath, stamp, writerID } from './storage.ts';
+import { Project, atomic, digest, json, key, locked, redact, safePath, stamp, writerID } from './storage.ts';
 
 interface Order extends Engine {
   id: string;
@@ -77,7 +77,7 @@ function validate(p: Project, o: Order) {
 function accept(p: Project, o: Order) {
   validate(p, o);
   const remoteDigest = digest(json(o));
-  const created = p.transaction(undefined, (meta) => {
+  return p.transaction(undefined, (meta) => {
     if (p.read(record(o.id))) {
       if (activityOf<Run>(p, o.id).remoteDigest !== remoteDigest)
         throw Error('This receipt already belongs to a different request.');
@@ -134,7 +134,6 @@ function accept(p: Project, o: Order) {
     queue(p, run, files, 'Accept ' + o.id);
     return true;
   });
-  return created ? dispatch(p, o.id) : { id: o.id, reused: true };
 }
 export async function workerRequest(packet: Packet) {
   const { project, id, group, op } = packet;
@@ -142,14 +141,23 @@ export async function workerRequest(packet: Packet) {
     throw Error('Invalid worker receipt.');
   const base = join(HOME, 'compute', group);
   const p = new Project(key(project, 'project'), base);
-  if (op === 'submit') {
-    locked(join(base, 'init.lock'), () => {
-      if (!existsSync(p.dir)) p.init('Worker ' + p.name);
+  const gate = join(base, 'init.lock');
+  const refused = join(p.live, 'refused', id);
+  if (op === 'cancel')
+    return locked(gate, () => {
+      if (existsSync(p.dir) && p.read(record(id))) return stop(p, undefined, id);
+      atomic(refused, stamp());
+      return { id, status: 'missing' };
     });
-    return accept(p, packet as unknown as Order);
+  if (op === 'submit') {
+    const accepted = locked(gate, () => {
+      if (existsSync(refused)) throw Error('This worker request was cancelled.');
+      if (!existsSync(p.dir)) p.init('Worker ' + p.name);
+      return accept(p, packet as unknown as Order);
+    });
+    return accepted ? dispatch(p, id) : { id, reused: true };
   }
   if (!existsSync(p.dir) || !p.read(record(id))) return { id, status: 'missing' };
-  if (op === 'cancel') return stop(p, undefined, id);
   if (op !== 'result') throw Error('Unsupported worker operation.');
   const seconds = Number(packet.seconds ?? 0);
   if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 15) throw Error('Invalid poll time.');

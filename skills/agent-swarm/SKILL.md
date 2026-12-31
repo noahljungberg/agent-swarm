@@ -19,7 +19,7 @@ Trigger phrases:
 - "track agents"
 - "monitor the agents"
 
-This is generic. Do not assume StohnTrade unless the user explicitly names that project.
+Use the project the user names.
 
 ## Project and research work
 
